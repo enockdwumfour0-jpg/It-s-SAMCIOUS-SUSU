@@ -1,0 +1,5 @@
+@import "tailwindcss";
+body{@apply bg-slate-50 text-slate-900}
+input,select{@apply w-full rounded-md border border-slate-300 bg-white p-3}
+.btn{@apply rounded-md bg-blue-700 px-4 py-3 font-semibold text-white disabled:opacity-50}
+.row{@apply flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 py-3}
