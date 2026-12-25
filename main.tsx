@@ -14,13 +14,13 @@ function useRows(table: string, select = '*', dep = 0) {
   return s
 }
 const State = ({ s, empty }: { s: { rows: any[]; loading: boolean; error?: string }; empty: string }) =>
-  <p className="py-2 text-slate-500">{s.loading ? 'Loading…' : s.error ?? (s.rows.length ? '' : empty)}</p>
+  <p className="py-2 text-gray-500">{s.loading ? 'Loading…' : s.error ?? (s.rows.length ? '' : empty)}</p>
 
 function Login() {
   const [msg, setMsg] = useState('')
   return <main className="mx-auto max-w-sm p-6 pt-20">
-    <h1 className="text-3xl font-bold text-blue-950">Samcious Susu</h1>
-    <p className="mb-6 text-slate-600">Your Growth, Our Mission.</p>
+    <h1 className="text-3xl font-bold text-forest">Samcious Susu</h1>
+    <p className="mb-6 inline-block border-b-2 border-gold pb-1 text-gray-600">Your Growth, Our Mission.</p>
     <form className="space-y-3" onSubmit={async e => { const v = values(e); const { error } = await db.auth.signInWithPassword({ email: v.email, password: v.password }); setMsg(error?.message ?? '') }}>
       <input name="email" type="email" placeholder="Email" required />
       <input name="password" type="password" placeholder="Password" required />
@@ -37,8 +37,8 @@ function Home({ can }: { can: (p: string) => boolean }) {
   const sum = (k: string) => money(t.rows.filter(r => r.txn_type === k && r.status === 'posted' && r.created_at.startsWith(today)).reduce((a, r) => a + Math.round(r.amount * 100), 0) / 100)
   const stats = [['Customers', c.rows.length], ["Today's deposits", sum('deposit')], ["Today's withdrawals", sum('withdrawal')]]
   if (can('transactions.approve')) stats.push(['Waiting for approval', t.rows.filter(r => r.status === 'pending').length])
-  return <div><State s={{ ...t, rows: [1] }} empty="" />{stats.map(([k, v]) => <div className="row" key={k}><span>{k}</span><b className="text-xl">{c.loading || t.loading ? '…' : v}</b></div>)}
-    <p className="pt-2 text-sm text-slate-500">Covers records you can access, up to 200.</p></div>
+  return <div><State s={{ ...t, rows: [1] }} empty="" />{stats.map(([k, v]) => <div className="mb-3 rounded-xl border border-gray-200 border-l-4 border-l-gold bg-mint p-4" key={k}><span className="block text-sm text-gray-600">{k}</span><b className="text-2xl text-forest">{c.loading || t.loading ? '…' : v}</b></div>)}
+    <p className="pt-2 text-sm text-gray-500">Covers records you can access, up to 200.</p></div>
 }
 
 function Customers({ can }: { can: (p: string) => boolean }) {
@@ -94,7 +94,7 @@ function Staff() {
     setMsg(r.error?.message ?? (r.data?.length ? 'Roles saved' : 'You are not allowed to change that role')); setN(n + 1)
   }
   return <div><p>{msg}</p><State s={staff} empty="No staff yet." />
-    {staff.rows.map(p => <fieldset key={p.id} className="border-b border-slate-200 py-3"><legend className="font-semibold">{p.full_name}</legend>
+    {staff.rows.map(p => <fieldset key={p.id} className="border-b border-gray-200 py-3"><legend className="font-semibold">{p.full_name}</legend>
       {roles.rows.map(r => <label key={r.key} className="mr-4 inline-flex gap-2 py-2"><input type="checkbox" className="!w-auto" checked={links.rows.some(l => l.staff_id === p.id && l.role_key === r.key)} onChange={e => toggle(p.id, r.key, e.target.checked)} />{r.name}</label>)}
     </fieldset>)}</div>
 }
@@ -114,12 +114,12 @@ function App() {
     (can('savings.deposit') || can('savings.withdraw') || can('savings.view') || can('transactions.view')) && 'Transactions',
     can('transactions.approve') && 'Approvals', can('staff.manage') && 'Staff'].filter(Boolean) as string[]
   return <div className="min-h-screen md:flex">
-    <nav className="flex gap-1 overflow-x-auto bg-blue-950 p-3 text-white md:w-56 md:flex-col">
-      <b className="hidden px-3 py-2 md:block">Samcious Susu</b>
-      {tabs.map(x => <button key={x} onClick={() => setTab(x)} className={`rounded-md px-3 py-2 text-left ${x === tab ? 'bg-white text-blue-950' : ''}`}>{x}</button>)}{out}</nav>
+    <nav className="flex gap-1 overflow-x-auto border-b-4 border-gold bg-forest p-3 text-white md:w-60 md:shrink-0 md:flex-col md:border-r-4 md:border-b-0">
+      <b className="hidden px-3 py-4 text-lg md:block">Samcious Susu</b>
+      {tabs.map(x => <button key={x} onClick={() => setTab(x)} className={`min-h-11 rounded-lg px-3 py-2 text-left whitespace-nowrap ${x === tab ? 'bg-gold font-semibold text-forest' : 'hover:bg-white/10'}`}>{x}</button>)}{out}</nav>
     <main className="w-full max-w-2xl p-4">
-      <h1 className="text-2xl font-bold text-blue-950">{tab}</h1>
-      <p className="mb-3 text-sm capitalize text-slate-500">{access.roles.join(', ').replaceAll('_', ' ')}</p>
+      <h1 className="text-2xl font-bold text-forest">{tab}</h1>
+      <p className="mb-3 text-sm capitalize text-gray-500">{access.roles.join(', ').replaceAll('_', ' ')}</p>
       {tab === 'Home' && <Home can={can} />}{tab === 'Customers' && <Customers can={can} />}{tab === 'Transactions' && <Transactions can={can} />}{tab === 'Approvals' && <Approvals me={user} />}{tab === 'Staff' && <Staff />}
     </main>
   </div>
