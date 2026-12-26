@@ -9,9 +9,70 @@ type Access = { roles: string[]; permissions: string[] }
 const money = (n: number) => 'GH₵ ' + Number(n).toLocaleString('en-GH', { minimumFractionDigits: 2 })
 const values = (e: FormEvent<HTMLFormElement>) => { e.preventDefault(); return Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string> }
 
+// read every record, one page at a time, so lists and totals stay complete
+// offline store: a saved copy of customers, and the queue of collections not yet sent
+const idb = new Promise<IDBDatabase>((ok, no) => { const r = indexedDB.open('susu', 1)
+  r.onupgradeneeded = () => { r.result.createObjectStore('kv'); r.result.createObjectStore('queue', { keyPath: 'id' }) }
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error) })
+async function store<T>(name: 'kv' | 'queue', mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  const tx = (await idb).transaction(name, mode), req = run(tx.objectStore(name))
+  return new Promise((ok, no) => { tx.oncomplete = () => ok(req.result as T); tx.onerror = tx.onabort = () => no(tx.error) })
+}
+type Item = { id: string; staff: string; customer: string; name: string; code: string; account: string; accountNo: string; amount: number; time: string; status: 'waiting' | 'sent' | 'review'; error?: string }
+const queued = async (staff: string) => (await store<Item[]>('queue', 'readonly', q => q.getAll())).filter(i => i.staff === staff).sort((a, b) => b.time.localeCompare(a.time))
+const put = async (i: Item) => { await store('queue', 'readwrite', q => q.put(i)); dispatchEvent(new Event('queue')) }
+const device = () => { let d = localStorage.getItem('device'); if (!d) localStorage.setItem('device', d = crypto.randomUUID()); return d }
+let syncing = false
+async function syncNow(staff: string, retry = false) {
+  if (syncing || !navigator.onLine) return
+  syncing = true
+  try {
+    const { data } = await db.auth.getSession()
+    if (data.session?.user.id !== staff) return
+    for (const i of (await queued(staff)).reverse()) {
+      if (i.status === 'sent' || (i.status === 'review' && !retry)) continue
+      const { data: r, error } = await db.rpc('sync_offline', { p_id: i.id, p_kind: 'deposit', p_target: i.customer, p_amount: i.amount, p_device_time: i.time, p_account: i.account, p_device: device() })
+      if (error && !error.code) break // no connection: keep waiting
+      await put({ ...i, status: !error && r.status === 'synced' ? 'sent' : 'review', error: error?.message ?? r.error ?? undefined })
+    }
+  } finally { syncing = false }
+}
+async function saveCopy(staff: string) {
+  const [c, a] = await Promise.all([
+    fetchAll(() => db.from('customers').select('id,full_name,phone,customer_code').eq('approval', 'approved').order('full_name').order('id')),
+    fetchAll(() => db.from('account_balances').select('account_id,account_number,customer_id,balance').order('account_id'))])
+  if (!c.error && !a.error) await store('kv', 'readwrite', k => k.put({ at: new Date().toISOString(), customers: c.data, accounts: a.data }, staff))
+}
+function useQueue(staff: string) {
+  const [items, set] = useState<Item[]>([])
+  useEffect(() => { const load = () => { queued(staff).then(set) }; load(); addEventListener('queue', load); return () => removeEventListener('queue', load) }, [staff])
+  return items
+}
+function useOnline() {
+  const [on, set] = useState(navigator.onLine)
+  useEffect(() => { const f = () => set(navigator.onLine); addEventListener('online', f); addEventListener('offline', f); return () => { removeEventListener('online', f); removeEventListener('offline', f) } }, [])
+  return on
+}
+
+async function fetchAll(query: () => any) {
+  const all: any[] = []
+  for (let from = 0; ; from += 500) {
+    const { data, error } = await query().range(from, from + 499)
+    if (error) return { data: all, error }
+    all.push(...data)
+    if (data.length < 500) return { data: all, error: null }
+  }
+}
+const order: Record<string, string[]> = { account_balances: ['account_id'], approval_rules: ['txn_type'], customer_assignments: ['customer_id'], loan_product_charges: ['product_id'], loan_schedule: ['loan_id', 'n'], roles: ['key'], staff_roles: ['staff_id', 'role_key'], staff_area_assignments: ['staff_id', 'area_id'], customers: ['full_name', 'id'], staff_profiles: ['full_name', 'id'] }
 function useRows(table: string, select = '*', dep = 0) {
   const [s, set] = useState<{ rows: any[]; loading: boolean; error?: string }>({ rows: [], loading: true })
-  useEffect(() => { (table === 'financial_transactions' ? db.from(table).select(select).order('created_at', { ascending: false }) : db.from(table).select(select)).limit(200).then(r => set({ rows: (r.data as any[]) ?? [], loading: false, error: r.error?.message })) }, [table, select, dep])
+  useEffect(() => {
+    let live = true
+    fetchAll(() => table === 'financial_transactions' ? db.from(table).select(select).order('created_at', { ascending: false }).order('id')
+      : (order[table] ?? ['id']).reduce<any>((q, col) => q.order(col), db.from(table).select(select)))
+      .then(r => { if (live) set({ rows: r.data, loading: false, error: r.error?.message }) })
+    return () => { live = false }
+  }, [table, select, dep])
   return s
 }
 const State = ({ s, empty }: { s: { rows: any[]; loading: boolean; error?: string }; empty: string }) =>
@@ -171,7 +232,7 @@ function StaffHome({ can, roles, go, me, signOut }: { can: (p: string) => boolea
   const open = s.rows.find(r => r.staff_id === me && !r.closed_at)
   const m = (v: unknown) => d ? money(Number(v)) : err ? '—' : '…'
   const time = (d: string) => new Date(d).toLocaleString('en-GH', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
-  const actions = ([['Customers', 'Register customer', can('customers.register'), () => go('Customers', 'new')], ['Deposit', 'Deposit', can('savings.deposit'), () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', can('savings.withdraw'), () => go('Transactions', 'withdrawal')], ['Customers', can('loans.repay') ? 'My customers and loan repayments' : 'Customers', can('customers.view') || can('customers.view_assigned') || can('customers.register'), () => go('Customers')]] as [string, string, boolean, () => void][]).filter(x => x[2])
+  const actions = ([['Accounting', 'Collect offline', can('savings.deposit'), () => go('Offline')], ['Customers', 'Register customer', can('customers.register'), () => go('Customers', 'new')], ['Deposit', 'Deposit', can('savings.deposit'), () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', can('savings.withdraw'), () => go('Transactions', 'withdrawal')], ['Customers', can('loans.repay') ? 'My customers and loan repayments' : 'Customers', can('customers.view') || can('customers.view_assigned') || can('customers.register'), () => go('Customers')]] as [string, string, boolean, () => void][]).filter(x => x[2])
   return <div>
     <header className="flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-4 text-white md:rounded-t-2xl"><Avatar name={name} />
       <p className="flex-1 leading-tight"><b className="block">{name}</b><small className="text-emerald-100 capitalize">{roles.join(', ').replaceAll('_', ' ')}</small></p>
@@ -218,12 +279,13 @@ function Dashboard({ can, go, me, signOut }: { can: (p: string) => boolean; go: 
     <div className="space-y-4 p-4">
       <div className="flex items-center justify-between text-sm text-gray-500"><span>{new Date().toLocaleDateString('en-GH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span><button className="py-2 font-semibold text-forest underline" disabled={!at} onClick={() => setN(n + 1)}>{!at ? 'Refreshing…' : 'Refresh'}</button></div>
       {err && <p role="alert" className="text-red-700">{err}</p>}
-      <Shortcuts can={can} go={go} />
       <p role="status" className="text-xs text-gray-500">{at && !err ? `Updated at ${at}` : ''}</p>
-      <section className="rounded-2xl bg-forest p-4 text-white">
-        <p className="text-sm text-emerald-100">Total customer savings</p><p className="text-3xl font-bold tabular-nums">{m(d?.savings)}</p>
-        <div className="mt-3 flex justify-between border-t border-white/20 pt-3 text-sm text-emerald-100"><p>Loans outstanding<b className="block text-lg text-gold">{m(d?.outstanding)}</b></p><p className="text-right">Customers<b className="block text-lg text-white">{num(d?.customers)}</b></p></div>
-      </section>
+      <section className="rounded-2xl bg-forest p-4 text-white shadow-md"><p className="text-sm text-emerald-100">Total customer savings</p><p className="text-3xl font-bold tabular-nums">{m(d?.savings)}</p></section>
+      <div className="grid grid-cols-2 gap-3">
+        <section className="card !p-4"><p className="text-sm text-gray-500">Loans outstanding</p><p className="text-xl font-bold tabular-nums text-forest">{m(d?.outstanding)}</p></section>
+        <button className="card !p-4 text-left" onClick={() => go('Customers')}><span className="block text-sm text-gray-500">Customers</span><span className="block text-xl font-bold text-forest">{num(d?.customers)}</span></button>
+      </div>
+      <Shortcuts can={can} go={go} />
       <section className="card space-y-3"><h2 className="font-bold text-forest">Money movement</h2>
         <div className="flex rounded-full bg-gray-100 p-1 text-sm">{[['today', 'Today'], ['week', '7 days'], ['month', 'This month']].map(([k, label]) => <button key={k} aria-pressed={k === period} onClick={() => setPeriod(k)} className={`min-h-10 flex-1 rounded-full ${k === period ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{label}</button>)}</div>
         {[['Deposits', p?.deposits], ['Withdrawals', p?.withdrawals], ['Loan repayments', p?.repayments]].map(([label, v]) => <div className="row last:border-0" key={label as string}><span className="text-gray-600">{label}</span><b className="text-lg tabular-nums">{m(v)}</b></div>)}
@@ -262,8 +324,8 @@ function History({ c, accounts }: { c: any; accounts: any[] }) {
   const staff = useRows('staff_profiles', 'id,full_name'), [open, setOpen] = useState<any>()
   const who = (id: string) => staff.rows.find(p => p.id === id)?.full_name ?? 'Staff'
   useEffect(() => { Promise.all([
-    db.from('financial_transactions').select('*').eq('customer_id', c.id).order('created_at', { ascending: false }).limit(100),
-    db.from('loan_repayments').select('*, loans!inner(customer_id, loan_no)').eq('loans.customer_id', c.id).order('created_at', { ascending: false }).limit(100),
+    fetchAll(() => db.from('financial_transactions').select('*').eq('customer_id', c.id).order('created_at', { ascending: false }).order('id')),
+    fetchAll(() => db.from('loan_repayments').select('*, loans!inner(customer_id, loan_no)').eq('loans.customer_id', c.id).order('created_at', { ascending: false }).order('id')),
   ]).then(([x, y]) => {
     setRows([...(x.data ?? []).map((r: any) => ({ ...r, label: r.txn_type, account: accounts.find(a => a.account_id === r.account_id)?.account_number, by: r.initiated_by })),
       ...(y.data ?? []).map((r: any) => ({ ...r, label: 'loan repayment', status: 'posted', account: 'LN-' + String(r.loans.loan_no).padStart(5, '0'), by: r.received_by }))].sort((a, b) => b.created_at.localeCompare(a.created_at)))
@@ -359,17 +421,21 @@ function Import({ onDone }: { onDone: () => void }) {
 
 function Customers({ can, me, start }: { can: (p: string) => boolean; me: string; start?: string }) {
   const [importing, setImporting] = useState(false), [n, setN] = useState(0), [q, setQ] = useState(''), [open, setOpen] = useState<string>(), [edit, setEdit] = useState<'new' | 'edit' | undefined>(start === 'new' ? 'new' : undefined)
+  const [cash, setMoney] = useState(''), [done, setDone] = useState(0)
   const s = useRows('customers', '*', n)
   const c = s.rows.find(r => r.id === open)
   const saved = () => { setEdit(undefined); setN(n + 1) }
   if (importing) return <Import onDone={() => { setImporting(false); setN(n + 1) }} />
   if (edit) return <CustomerForm initial={edit === 'edit' ? c : undefined} onSaved={saved} onCancel={() => setEdit(undefined)} />
   if (c) return <div className="space-y-3">
-    <button className="py-2 text-forest underline" onClick={() => setOpen(undefined)}>Back to customers</button>
+    <button className="py-2 text-forest underline" onClick={() => { setOpen(undefined); setMoney('') }}>Back to customers</button>
     <div className="card flex items-center gap-3"><Avatar name={c.full_name} /><h2 className="flex-1 font-bold">{c.full_name}<small className="block font-normal text-gray-500">{c.customer_code}, {c.status}</small></h2>
       {can('customers.edit') && <button className="btn" onClick={() => setEdit('edit')}>Edit</button>}</div>
     {c.approval !== 'approved' && <p className="rounded-lg bg-amber-100 p-3 text-amber-900">{c.approval === 'pending' ? 'Waiting for approval. No money can be recorded for this customer yet.' : 'This customer was rejected. No money can be recorded.'}</p>}
-    <Profile c={c} can={can} me={me} />
+    {c.approval === 'approved' && (can('savings.deposit') || can('savings.withdraw')) && <>
+      <div className="flex gap-3">{([['deposit', 'Deposit', 'savings.deposit'], ['withdrawal', 'Withdraw', 'savings.withdraw']] as const).filter(x => can(x[2])).map(([k, label]) => <button key={k} aria-pressed={cash === k} className={`min-h-12 flex-1 rounded-xl border-2 border-forest font-bold ${cash === k ? 'bg-forest text-white' : 'bg-white text-forest'}`} onClick={() => setMoney(cash === k ? '' : k)}>{label}</button>)}</div>
+      {cash && <Transactions key={c.id + cash} can={can} start={cash} only={c.id} onDone={() => setDone(x => x + 1)} />}</>}
+    <Profile key={c.id + done} c={c} can={can} me={me} />
   </div>
   const found = s.rows.filter(r => `${r.full_name} ${r.phone} ${r.customer_code}`.toLowerCase().includes(q.toLowerCase()))
   return <div>
@@ -384,14 +450,30 @@ function Customers({ can, me, start }: { can: (p: string) => boolean; me: string
 
 const kindOf = (rows: any[], id: string) => rows.find(r => r.id === id)?.savings_products?.name ?? 'Savings'
 
-function Transactions({ can, start }: { can: (p: string) => boolean; start?: string }) {
-  const [n, setN] = useState(0), [key, setKey] = useState(() => crypto.randomUUID()), [msg, setMsg] = useState<{ text: string; bad?: boolean }>(), [busy, setBusy] = useState(false), [who, setWho] = useState('')
+function Transactions({ can, start, only, onDone }: { can: (p: string) => boolean; start?: string; only?: string; onDone?: () => void }) {
+  const [n, setN] = useState(0), [key, setKey] = useState(() => crypto.randomUUID()), [msg, setMsg] = useState<{ text: string; bad?: boolean }>(), [busy, setBusy] = useState(false), [who, setWho] = useState(only ?? '')
+  const [limit, setLimit] = useState(50), [reverseError, setReverseError] = useState('')
   const [type, setType] = useState(start === 'withdrawal' || !can('savings.deposit') ? 'withdrawal' : 'deposit'), [filter, setFilter] = useState('All'), [shown, setShown] = useState<any>()
   const accts = useRows('account_balances', '*', n), kinds = useRows('savings_accounts', 'id,savings_products(name)', n)
   const c = useRows('customers', 'id,full_name,phone,approval'), staff = useRows('staff_profiles', 'id,full_name')
   const t = useRows('financial_transactions', '*,customers(full_name,customer_code)', n)
   const word = type === 'deposit' ? 'deposit' : 'withdrawal'
-  if (shown) return <Receipt c={shown.customers ?? { full_name: 'Customer', customer_code: 'Not available' }} r={{ ...shown, label: shown.txn_type, account: accts.rows.find(a => a.account_id === shown.account_id)?.account_number }} by={staff.rows.find(p => p.id === shown.initiated_by)?.full_name ?? 'Staff'} onClose={() => setShown(undefined)} />
+  if (shown) return <div className="space-y-3">
+    <Receipt c={shown.customers ?? { full_name: 'Customer', customer_code: 'Not available' }} r={{ ...shown, label: shown.txn_type, account: accts.rows.find(a => a.account_id === shown.account_id)?.account_number }} by={staff.rows.find(p => p.id === shown.initiated_by)?.full_name ?? 'Staff'} onClose={() => { setShown(undefined); setReverseError('') }} />
+    {can('transactions.reverse') && shown.status === 'posted' && !shown.reversal_of && !t.rows.some(x => x.reversal_of === shown.id && x.status !== 'rejected') && <form className="card space-y-2" onSubmit={async e => {
+      const v = values(e)
+      if (!confirm(`Reverse this ${shown.txn_type} of ${money(shown.amount)}? Another person must approve it.`)) return
+      setBusy(true); setReverseError('')
+      const { error } = await db.rpc('request_reversal', { p_id: shown.id, p_reason: v.reason })
+      setBusy(false)
+      if (error) return setReverseError(error.message)
+      setShown(undefined); setMsg({ text: 'Reversal sent for approval.' }); setN(n + 1) }}>
+      <h3 className="font-bold text-forest">Reverse this transaction</h3>
+      <p className="text-sm text-gray-500">Use this when it was recorded wrongly. The original stays on record.</p>
+      <input name="reason" placeholder="Reason for the reversal" aria-label="Reason" required minLength={5} />
+      <button className="btn w-full" disabled={busy}>Request reversal</button>
+      {reverseError && <p role="alert" className="text-red-700">{reverseError}</p>}</form>}
+  </div>
   const list = t.rows.filter(r => filter === 'All' || (filter === 'Pending' ? r.status === 'pending' : r.txn_type === (filter === 'Deposits' ? 'deposit' : 'withdrawal')))
   const day = (d: string) => new Date(d).toLocaleDateString('en-GH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
   const badge: Record<string, string> = { posted: 'bg-mint text-forest', pending: 'bg-amber-100 text-amber-900', rejected: 'bg-red-100 text-red-800' }
@@ -402,25 +484,26 @@ function Transactions({ can, start }: { can: (p: string) => boolean; start?: str
       setBusy(true); setMsg(undefined)
       const { data, error } = await db.rpc('record_transaction', { p_type: type, p_customer: v.customer, p_amount: v.amount, p_key: key, p_account: v.account })
       setBusy(false); setMsg(error ? { text: error.message, bad: true } : { text: data.status === 'pending' ? `Withdrawal sent for approval. Do not pay out yet.` : `${type === 'deposit' ? 'Deposit' : 'Withdrawal'} recorded.` })
-      if (!error) { form.reset(); setWho(''); setKey(crypto.randomUUID()); setN(n + 1) } }}>
-      {can('savings.deposit') && can('savings.withdraw') && <div className="flex rounded-full bg-gray-100 p-1">{['deposit', 'withdrawal'].map(k => <button type="button" key={k} aria-pressed={k === type} onClick={() => { setType(k); setKey(crypto.randomUUID()); setMsg(undefined) }} className={`min-h-11 flex-1 rounded-full capitalize ${k === type ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{k}</button>)}</div>}
-      <label className="block text-sm font-medium text-gray-700">Customer<select name="customer" required value={who} onChange={e => setWho(e.target.value)}><option value="">Choose a customer</option>{c.rows.filter(r => r.approval === 'approved').map(r => <option key={r.id} value={r.id}>{r.full_name} ({r.phone})</option>)}</select></label>
+      if (!error) { form.reset(); setWho(only ?? ''); setKey(crypto.randomUUID()); setN(n + 1); onDone?.() } }}>
+      {!only && can('savings.deposit') && can('savings.withdraw') && <div className="flex rounded-full bg-gray-100 p-1">{['deposit', 'withdrawal'].map(k => <button type="button" key={k} aria-pressed={k === type} onClick={() => { setType(k); setKey(crypto.randomUUID()); setMsg(undefined) }} className={`min-h-11 flex-1 rounded-full capitalize ${k === type ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{k}</button>)}</div>}
+      {only ? <input type="hidden" name="customer" value={only} /> : <label className="block text-sm font-medium text-gray-700">Customer<select name="customer" required value={who} onChange={e => setWho(e.target.value)}><option value="">Choose a customer</option>{c.rows.filter(r => r.approval === 'approved').map(r => <option key={r.id} value={r.id}>{r.full_name} ({r.phone})</option>)}</select></label>}
       <label className="block text-sm font-medium text-gray-700">Savings account<select name="account" key={who} required disabled={!who}>{accts.rows.filter(r => r.customer_id === who).map(r => <option key={r.account_id} value={r.account_id}>{kindOf(kinds.rows, r.account_id)} {r.account_number}: {money(r.balance)}</option>)}</select></label>
       <label className="block text-sm font-medium text-gray-700">Amount (GH₵)<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="0.00" className="text-2xl font-bold tabular-nums" required /></label>
       <button className="btn w-full" disabled={busy}>{busy ? 'Recording…' : `Record ${word}`}</button>
       {msg && <p role="status" className={`rounded-lg p-3 ${msg.bad ? 'bg-red-50 text-red-800' : 'bg-mint text-forest'}`}>{msg.text}</p>}</form>}
-    <section>
+    {!only && <section>
       <h2 className="mb-2 font-bold text-forest">Transaction history</h2>
       <div className="mb-2 flex gap-2">{['All', 'Deposits', 'Withdrawals', 'Pending'].map(f => <button key={f} aria-pressed={f === filter} onClick={() => setFilter(f)} className={`min-h-10 flex-1 rounded-full border text-sm ${f === filter ? 'border-forest bg-forest font-semibold text-white' : 'border-gray-300 bg-white text-gray-600'}`}>{f}</button>)}</div>
       <State s={{ ...t, rows: list }} empty="No transactions to show." />
-      {list.map((r, i) => <div key={r.id}>
+      {list.slice(0, limit).map((r, i) => <div key={r.id}>
         {(!i || day(list[i - 1].created_at) !== day(r.created_at)) && <h3 className="pt-3 pb-1 text-sm font-semibold text-gray-500">{day(r.created_at)}</h3>}
         <button className="card mb-2 flex w-full items-center gap-3 !p-3 text-left" onClick={() => { setShown(r); scrollTo(0, 0) }}>
           <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-full ${r.txn_type === 'deposit' ? 'bg-mint text-forest' : 'bg-amber-50 text-amber-800'}`}><Icon n={r.txn_type === 'deposit' ? 'Deposit' : 'Withdraw'} /></span>
-          <span className="min-w-0 flex-1"><b className="block truncate">{r.customers?.full_name ?? 'Customer'}</b><small className="block text-gray-500"><span className="capitalize">{r.txn_type}</span>, {new Date(r.created_at).toLocaleTimeString('en-GH', { hour: 'numeric', minute: '2-digit' })}</small></span>
+          <span className="min-w-0 flex-1"><b className="block truncate">{r.customers?.full_name ?? 'Customer'}</b><small className="block text-gray-500"><span className="capitalize">{r.reversal_of ? 'Reversal' : r.txn_type}</span>, {new Date(r.created_at).toLocaleTimeString('en-GH', { hour: 'numeric', minute: '2-digit' })}</small></span>
           <span className="text-right"><b className={`block tabular-nums ${r.txn_type === 'deposit' ? 'text-emerald-700' : 'text-gray-900'}`}>{r.txn_type === 'deposit' ? '+' : '−'}{money(r.amount)}</b><small className={`inline-block rounded-full px-2 py-0.5 capitalize ${badge[r.status] ?? ''}`}>{r.status === 'posted' ? 'Confirmed' : r.status}</small></span>
         </button></div>)}
-    </section>
+      {list.length > limit && <button className="min-h-11 w-full font-semibold text-forest underline" onClick={() => setLimit(limit + 50)}>Show more</button>}
+    </section>}
   </div>
 }
 
@@ -442,7 +525,7 @@ function Approvals({ me }: { me: string }) {
   const pending = t.rows.filter(r => r.status === 'pending')
   const decide = async (id: string, ok: boolean) => { if (!confirm(ok ? 'Approve this transaction?' : 'Reject this transaction?')) return; const { error } = await db.rpc('decide_transaction', { p_id: id, p_approve: ok }); setMsg(error?.message ?? (ok ? 'Approved' : 'Rejected')); setN(n + 1) }
   return <div><p>{msg}</p><State s={{ ...t, rows: pending }} empty="Nothing is waiting for approval." />
-    {pending.map(r => <div className="row" key={r.id}><span>{r.customers?.full_name}: <b>{money(r.amount)}</b><br /><small>{r.txn_type} recorded by {r.initiator?.full_name ?? 'another staff member'}</small></span>
+    {pending.map(r => <div className="row" key={r.id}><span>{r.customers?.full_name}: <b>{money(r.amount)}</b><br /><small>{r.reversal_of ? `Reversal (${r.txn_type}) requested by` : `${r.txn_type} recorded by`} {r.initiator?.full_name ?? 'another staff member'}{r.reason && <><br />Reason: {r.reason}</>}</small></span>
       {r.initiated_by === me ? <small>Someone else must approve this</small> : <span className="flex gap-2"><button className="btn" onClick={() => decide(r.id, true)}>Approve</button><button className="px-3 text-red-700" onClick={() => decide(r.id, false)}>Reject</button></span>}</div>)}
   </div>
 }
@@ -517,6 +600,39 @@ function Staff() {
   </div>
 }
 
+function Collect({ me, name }: { me: string; name: string }) {
+  const online = useOnline(), items = useQueue(me)
+  const [copy, setCopy] = useState<any>(), [who, setWho] = useState(''), [msg, setMsg] = useState(''), [shown, setShown] = useState<Item>()
+  useEffect(() => { const load = () => store<any>('kv', 'readonly', k => k.get(me)).then(setCopy); load(); if (navigator.onLine) syncNow(me).then(() => saveCopy(me)).then(load) }, [me, online])
+  const label = { waiting: 'Saved on this phone, not sent', sent: 'Sent to the office', review: 'Needs attention' }
+  if (shown) { const i = items.find(x => x.id === shown.id) ?? shown
+    return <Receipt c={{ full_name: i.name, customer_code: i.code }} r={{ reference: 'OFF-' + i.id.slice(0, 8).toUpperCase(), account: i.accountNo, label: 'deposit', created_at: i.time, status: label[i.status], amount: i.amount }} by={name} onClose={() => setShown(undefined)} /> }
+  const waiting = items.filter(i => i.status !== 'sent')
+  return <div className="space-y-3">
+    <p className={`rounded-lg p-3 ${online ? 'bg-mint text-forest' : 'bg-amber-100 text-amber-900'}`}>{online ? 'Online.' : 'Offline. Collections are saved on this phone and sent when the connection returns.'} {waiting.length > 0 && `${waiting.length} not yet accepted by the office.`}</p>
+    <form className="card space-y-3" onSubmit={async e => {
+      const form = e.currentTarget, v = values(e), c = copy.customers.find((x: any) => x.id === v.customer), a = copy.accounts.find((x: any) => x.account_id === v.account), amount = Math.round(+v.amount * 100) / 100
+      if (!(amount > 0) || !confirm(`Collect ${money(amount)} from ${c.full_name}?`)) return
+      const item: Item = { id: crypto.randomUUID(), staff: me, customer: c.id, name: c.full_name, code: c.customer_code, account: a.account_id, accountNo: a.account_number, amount, time: new Date().toISOString(), status: 'waiting' }
+      try { await put(item) } catch { return setMsg('This phone could not save the collection. Do not treat it as recorded.') }
+      form.reset(); setWho(''); setMsg(''); setShown(item); scrollTo(0, 0); syncNow(me) }}>
+      <h2 className="font-bold text-forest">Collect savings</h2>
+      {!copy ? <p className="text-gray-500">No customers saved on this phone yet. Open this page once while online.</p> : <>
+        <label className="block text-sm font-medium text-gray-700">Customer<select name="customer" required value={who} onChange={e => setWho(e.target.value)}><option value="">Choose a customer</option>{copy.customers.map((c: any) => <option key={c.id} value={c.id}>{c.full_name} ({c.phone})</option>)}</select></label>
+        <label className="block text-sm font-medium text-gray-700">Savings account<select name="account" key={who} required disabled={!who}>{copy.accounts.filter((a: any) => a.customer_id === who).map((a: any) => <option key={a.account_id} value={a.account_id}>{a.account_number}: {money(a.balance)}</option>)}</select></label>
+        <label className="block text-sm font-medium text-gray-700">Amount (GH₵)<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="0.00" className="text-2xl font-bold" required /></label>
+        <button className="btn w-full">Save collection</button>
+        <small className="block text-gray-500">Balances as of {new Date(copy.at).toLocaleString('en-GH', { dateStyle: 'medium', timeStyle: 'short' })}.</small></>}
+      {msg && <p role="alert" className="text-red-700">{msg}</p>}</form>
+    <section className="card"><h2 className="font-bold text-forest">Collections from this phone</h2>
+      {waiting.length > 0 && <button className="btn my-2 w-full" disabled={!online} onClick={() => syncNow(me, true)}>Sync now</button>}
+      {!items.length && <p className="py-2 text-gray-500">None yet.</p>}
+      {items.slice(0, Math.max(30, waiting.length)).map(i => <div className="border-b border-gray-100 py-2 last:border-0" key={i.id}><button className="flex w-full justify-between gap-3 text-left" onClick={() => { setShown(i); scrollTo(0, 0) }}><span>{i.name}<small className={`block ${i.status === 'sent' ? 'text-emerald-700' : i.status === 'review' ? 'text-red-700' : 'text-amber-800'}`}>{label[i.status]}{i.error && `: ${i.error}`}</small></span><b>{money(i.amount)}</b></button>
+        {i.status === 'review' && <button className="py-1 text-sm text-red-700 underline" onClick={async () => { if (confirm('Remove this from the phone? Only do this after your manager has sorted out the money.')) { await store('queue', 'readwrite', q => q.delete(i.id)); dispatchEvent(new Event('queue')) } }}>Remove</button>}</div>)}
+    </section>
+  </div>
+}
+
 function Teller({ me, can }: { me: string; can: (p: string) => boolean }) {
   const [n, setN] = useState(0), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
   const s = useRows('teller_sessions', '*', n), staff = useRows('staff_profiles', 'id,full_name')
@@ -530,7 +646,7 @@ function Teller({ me, can }: { me: string; can: (p: string) => boolean }) {
   return <div className="space-y-3">
     <State s={{ ...s, rows: [1] }} empty="" />
     <p role="status" className="text-forest">{msg}</p>
-    {open && <form className="card space-y-2" onSubmit={e => { const v = values(e); if (confirm(`Close your session with ${money(+v.cash)} counted? This cannot be changed.`)) run('close_teller_session', { p_counted: v.cash, p_note: v.note || null }) }}>
+    {open && <form className="card space-y-2" onSubmit={async e => { const v = values(e); if ((await queued(me)).some(i => i.status !== 'sent')) return setMsg('Send or sort out your offline collections before closing.'); if (confirm(`Close your session with ${money(+v.cash)} counted? This cannot be changed.`)) run('close_teller_session', { p_counted: v.cash, p_note: v.note || null }) }}>
       <h3 className="font-bold text-forest">My {kind[open.period].toLowerCase()} session</h3>
       <p className="text-sm text-gray-500">Opened {date(open.opened_at)}{open.ends_on && `, ends ${date(open.ends_on)}`}. Opening cash {money(open.opening_cash)}. Count your cash, then enter the total.</p>
       <input name="cash" type="number" step="0.01" min="0" placeholder="Cash counted (GH₵)" aria-label="Cash counted" required />
@@ -747,7 +863,7 @@ function More({ can, go }: { can: (p: string) => boolean; go: (t: string) => voi
     ['My account', [['Profile', 'Customers', 'My profile and password', true]]],
     ['Operations', [['Teller', 'Teller', 'Cash sessions', can('savings.deposit') || can('savings.withdraw') || can('loans.repay') || can('sessions.open')], ['Field', 'Field', 'Areas and field collections', can('savings.deposit') || can('workers.assign') || can('areas.manage')]]],
     ['Finance', [['Accounting', 'Accounting', 'Accounting and reports', can('accounting.manage') || can('expenses.manage') || can('reports.generate')]]],
-    ['Administration', [['Staff', 'Staff', 'Staff management', can('staff.manage')], ['Activity', 'Eye', 'Activity log', can('audit.view')], ['Settings', 'More', 'Settings: loan types and fees', can('settings.manage')]]]]
+    ['Administration', [['Staff', 'Staff', 'Staff management', can('staff.manage')], ['Activity', 'Eye', 'Activity log', can('audit.view')], ['Offline', 'Deposit', 'Offline collections', can('savings.deposit')], ['Settings', 'More', 'Settings: loan types and fees', can('settings.manage')]]]]
   return <div className="space-y-4">{groups.map(([title, items]) => items.some(i => i[3]) && <section key={title}><h2 className="mb-1 px-1 text-sm font-semibold text-gray-500">{title}</h2>
     <div className="card !py-1">{items.filter(i => i[3]).map(([tab, icon, label]) => <button key={tab} className="row w-full !justify-start text-left last:border-0" onClick={() => go(tab)}><span className="rounded-xl bg-mint p-2 text-forest"><Icon n={icon} /></span><span className="flex-1 font-semibold">{label}</span><span aria-hidden="true" className="text-gray-400">›</span></button>)}</div></section>)}
     <button className="w-full py-3 font-semibold text-red-700" onClick={() => db.auth.signOut()}>Sign out</button></div>
@@ -755,8 +871,19 @@ function More({ can, go }: { can: (p: string) => boolean; go: (t: string) => voi
 
 function App() {
   const [user, setUser] = useState<string | null>(), [access, setAccess] = useState<Access>(), [tab, setTab] = useState('Home'), [err, setErr] = useState(''), [start, setStart] = useState<string>(), [last, setLast] = useState<string>()
-  useEffect(() => { const { data } = db.auth.onAuthStateChange((_, s) => { setUser(s?.user.id ?? null); setLast(s?.user.last_sign_in_at) }); return () => data.subscription.unsubscribe() }, [])
-  useEffect(() => { setAccess(undefined); setTab('Home'); if (user) db.rpc('my_access').then(r => { setErr(r.error?.message ?? ''); setAccess(r.data ?? undefined) }) }, [user])
+  const online = useOnline(), [saved, setSaved] = useState<{ id: string; name: string; deposit: boolean } | null>()
+  useEffect(() => { store<any>('kv', 'readonly', k => k.get('me')).then(x => setSaved(x ?? null), () => setSaved(null)) }, [])
+  useEffect(() => { const { data } = db.auth.onAuthStateChange((event, s) => { setUser(s?.user.id ?? null); setLast(s?.user.last_sign_in_at)
+    if (event === 'SIGNED_OUT') { setSaved(null); store('kv', 'readwrite', k => k.clear()) } }); return () => data.subscription.unsubscribe() }, [])
+  useEffect(() => { if (online && !user) db.auth.getSession().then(r => { if (r.data.session) setUser(r.data.session.user.id) }) }, [online])
+  useEffect(() => { if (!user || !access || !online || !access.permissions.includes('savings.deposit')) return
+    db.from('staff_profiles').select('full_name').eq('id', user).single().then(r => { const x = { id: user, name: r.data?.full_name ?? 'Staff', deposit: true }; store('kv', 'readwrite', k => k.put(x, 'me')); setSaved(x) })
+    syncNow(user).then(() => saveCopy(user)) }, [user, access, online])
+  useEffect(() => { setAccess(undefined); setTab('Home') }, [user])
+  useEffect(() => { if (user && !access && online) db.rpc('my_access').then(r => { setErr(r.error?.message ?? ''); setAccess(r.data ?? undefined) }) }, [user, online])
+  // without internet, a signed-in collector goes straight to the collection screen
+  if (!online && saved?.deposit && (!user || user === saved.id) && localStorage.getItem('sb-gmbvqyqdhxihudymtzxp-auth-token'))
+    return <div className="min-h-screen bg-stone-50"><header className="bg-forest px-4 py-4 text-white"><b className="text-lg">Samcious Susu</b><p className="text-sm text-emerald-100">{saved.name}</p></header><main className="mx-auto max-w-2xl p-4"><Collect me={saved.id} name={saved.name} /></main></div>
   if (user === undefined) return <p className="p-6">Loading…</p>
   if (!user) return <Login />
   const out = <button className="px-3 py-2 underline" onClick={() => db.auth.signOut()}>Sign out</button>
@@ -776,9 +903,10 @@ function App() {
     <main className="mx-auto w-full max-w-2xl pb-28 md:p-4">
       {tab === 'Home' && (can('reports.generate') || access.roles.includes('super_admin')) ? <Dashboard can={can} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : tab === 'Home' ? <StaffHome can={can} roles={access.roles} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
-        : <div className="p-4">{['Profile', 'Teller', 'Field', 'Accounting', 'Staff', 'Activity', 'Settings'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
-          {tab === 'Customers' && <Customers can={can} me={user} start={start} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <div className="space-y-4">{can('customers.approve') && <CustomerApprovals me={user} />}{can('transactions.approve') && <section><h2 className="font-bold text-forest">Transactions</h2><Approvals me={user} /></section>}</div>}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} can={can} />}{tab === 'Activity' && <Activity />}{tab === 'Settings' && <Settings isSuper={access.roles.includes('super_admin')} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
+        : <div className="p-4">{['Profile', 'Teller', 'Field', 'Accounting', 'Staff', 'Activity', 'Settings', 'Offline'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
+          {tab === 'Customers' && <Customers can={can} me={user} start={start} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <div className="space-y-4">{can('customers.approve') && <CustomerApprovals me={user} />}{can('transactions.approve') && <section><h2 className="font-bold text-forest">Transactions</h2><Approvals me={user} /></section>}</div>}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} can={can} />}{tab === 'Activity' && <Activity />}{tab === 'Offline' && <Collect me={user} name={saved?.name ?? 'Staff'} />}{tab === 'Settings' && <Settings isSuper={access.roles.includes('super_admin')} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
     </main>
   </div>
 }
+if ('serviceWorker' in navigator && location.hostname !== 'localhost') navigator.serviceWorker.register('/sw.js')
 createRoot(document.getElementById('root')!).render(<App />)
