@@ -146,32 +146,70 @@ function CustomerForm({ initial, onSaved, onCancel }: { initial?: any; onSaved: 
   </form>
 }
 
+const loanNo = (n: number) => 'LN-' + String(n).padStart(5, '0')
+const loanStatus: Record<string, string> = { pending: 'Submitted', under_review: 'Under review', approved: 'Approved', rejected: 'Rejected', disbursed: 'Active', closed: 'Completed' }
+const detailFields: [string, string, boolean][] = [['purpose', 'Loan purpose', true], ['guarantor_name', 'Guarantor full name', true], ['guarantor_phone', 'Guarantor phone', true], ['guarantor_relationship', 'Relationship to customer', false], ['guarantor_id_number', 'Guarantor ID number', false], ['guarantor_address', 'Guarantor address', false]]
+const LoanFields = ({ loan }: { loan?: any }) => <>{detailFields.map(([k, label, req]) => <label key={k} className="block text-sm font-medium text-gray-700">{label}{req && <span className="text-red-700"> *</span>}<input name={k} required={req} defaultValue={loan?.[k] ?? ''} {...(k === 'guarantor_phone' ? phoneRule : {})} /></label>)}</>
+const loanDetails = (v: Record<string, string>) => Object.fromEntries(detailFields.map(([k]) => [k, v[k] ?? '']))
+const loanDocs = ['application form', 'guarantor ID', 'proof of income', 'other document']
+
+function Repayments({ loan, rows, reversals, can, run, busy }: { loan: any; rows: any[]; reversals: any[]; can: (p: string) => boolean; run: (job: () => PromiseLike<{ error: { message: string } | null }>, ok: string) => Promise<boolean>; busy: boolean }) {
+  const mine = rows.filter(r => r.loan_id === loan.id).sort((a, b) => b.created_at.localeCompare(a.created_at))
+  const newest = mine.find(r => !r.reversed_at), waiting = reversals.find(v => v.status === 'pending' && mine.some(r => r.id === v.repayment_id))
+  if (!mine.length) return null
+  return <details><summary className="min-h-11 py-2 font-semibold text-forest">Repayments ({mine.length})</summary>
+    {mine.map(r => <div className="row text-sm last:border-0" key={r.id}><span>{new Date(r.created_at).toLocaleString('en-GH', { dateStyle: 'medium', timeStyle: 'short' })}<small className="block text-gray-500">{r.reference}{r.reversed_at && ', reversed'}{waiting?.repayment_id === r.id && ', reversal waiting for approval'}</small></span><b className={r.reversed_at ? 'text-gray-400 line-through' : ''}>{money(r.amount)}</b>
+      {r === newest && !waiting && can('transactions.reverse') && <button className="w-full py-2 text-red-700 underline" disabled={busy} onClick={() => { const reason = prompt(`Why should ${money(r.amount)} be reversed?`); if (reason !== null) run(() => db.rpc('request_repayment_reversal', { p_id: r.id, p_reason: reason }), 'Reversal sent for approval') }}>Reverse this repayment</button>}</div>)}
+  </details>
+}
+
 function Loans({ c, can, me, loans, schedule, reload, n }: { c: any; can: (p: string) => boolean; me: string; loans: any[]; schedule: any[]; reload: () => void; n: number }) {
-  const products = useRows('loan_products', '*', n)
+  const products = useRows('loan_products', '*', n), reps = useRows('loan_repayments', '*', n), reversals = useRows('loan_repayment_reversals', '*', n)
+  const [draft, setDraft] = useState({ product: '', amount: '', periods: '' }), [editing, setEditing] = useState(''), [files, setFiles] = useState('')
   const [msg, setMsg] = useState(''), [busy, setBusy] = useState(false), [key, setKey] = useState(() => crypto.randomUUID())
   const run = async (job: () => PromiseLike<{ error: { message: string } | null }>, ok: string) => { setBusy(true); const { error } = await job(); setBusy(false); setMsg(error?.message ?? ok); if (!error) { setKey(crypto.randomUUID()); reload() } return !error }
   const active = products.rows.filter(p => p.is_active)
+  const plan = active.find(p => p.id === draft.product) ?? active[0]
+  // same arithmetic as disburse_loan, so staff see the cost before applying
+  const cost = () => { const a = +draft.amount, k = +draft.periods, r = plan ? plan.rate_percent / 100 : 0
+    if (!plan || !(a > 0) || !(k > 0)) return null
+    const total = plan.method === 'flat' || !r ? a * (1 + r * k) : a * r / (1 - Math.pow(1 + r, -k)) * k
+    return { total, interest: total - a } }
+  const estimate = cost()
   return <div className="space-y-3">
     <p role="status" className="text-forest">{msg}</p>
     {loans.filter(l => l.status !== 'cancelled').map(l => { const owed = owing(schedule, l.id), next = schedule.filter(r => r.loan_id === l.id && +r.paid < +r.principal + +r.interest).sort((x, y) => x.n - y.n)[0]
       return <div className="card space-y-2" key={l.id}>
-        <p className="flex justify-between"><b>{money(l.approved ?? l.requested)}<small className="block font-normal text-gray-500">Loan account LN-{String(l.loan_no).padStart(5, '0')}</small></b><span className="capitalize text-gray-500">{l.status}</span></p>
+        <p className="flex justify-between"><b>{money(l.approved ?? l.requested)}<small className="block font-normal text-gray-500">Loan account {loanNo(l.loan_no)}</small></b><span className="text-gray-500">{loanStatus[l.status] ?? l.status}</span></p>
+        <p className="text-sm text-gray-600">{l.periods} {l.frequency} repayments at {l.rate_percent}% per period, {l.method === 'flat' ? 'flat' : 'reducing balance'}{l.purpose && <><br />Purpose: {l.purpose}</>}{l.guarantor_name && <><br />Guarantor: {l.guarantor_name}{l.guarantor_relationship && ` (${l.guarantor_relationship})`}, {l.guarantor_phone}{l.guarantor_id_number && <><br />Guarantor ID: {l.guarantor_id_number}</>}{l.guarantor_address && <><br />Guarantor address: {l.guarantor_address}</>}</>}{l.review_note && <><br />Review comment: {l.review_note}</>}</p>
         {l.status === 'disbursed' && <p className="text-sm">Still owing {money(owed)}{next && `. Next payment due ${next.due_date}`}</p>}
-        {l.status === 'pending' && can('loans.approve') && (l.created_by === me && !can('loans.self_approve') ? <p className="text-sm text-gray-500">Another staff member must approve this.</p>
+        {l.status === 'pending' && (l.created_by === me && can('loans.create') || can('loans.self_approve')) && (editing === l.id
+          ? <form className="space-y-2" onSubmit={async e => { const v = values(e); if (await run(() => db.rpc('update_loan_details', { p_id: l.id, p_details: loanDetails(v) }), 'Details saved')) setEditing('') }}><LoanFields loan={l} /><button className="btn w-full" disabled={busy}>Save details</button></form>
+          : <button className="w-full py-2 text-forest underline" onClick={() => setEditing(l.id)}>Edit purpose and guarantor</button>)}
+        <button className="w-full py-2 text-forest underline" aria-expanded={files === l.id} onClick={() => setFiles(files === l.id ? '' : l.id)}>{files === l.id ? 'Hide' : 'Show'} loan documents</button>
+        {files === l.id && <Documents c={c} can={can} loan={loanNo(l.loan_no)} />}
+        {['pending', 'under_review'].includes(l.status) && can('loans.approve') && (l.created_by === me && !can('loans.self_approve') ? <p className="text-sm text-gray-500">Another staff member must review and approve this.</p>
+          : l.status === 'pending' ? <form className="space-y-2" onSubmit={async e => { const v = values(e); await run(() => db.rpc('review_loan', { p_id: l.id, p_note: v.note }), 'Reviewed. It can now be approved.') }}>
+              <input name="note" placeholder="Review comment" aria-label="Review comment" minLength={5} required />
+              <div className="flex gap-2"><button className="btn flex-1" disabled={busy}>Mark as reviewed</button><button type="button" className="flex-1 text-red-700" disabled={busy} onClick={() => confirm('Reject this loan?') && run(() => db.rpc('decide_loan', { p_id: l.id, p_approve: false }), 'Loan rejected')}>Reject</button></div></form>
           : <div className="flex gap-2"><button className="btn flex-1" disabled={busy} onClick={() => confirm('Approve this loan?') && run(() => db.rpc('decide_loan', { p_id: l.id, p_approve: true }), 'Loan approved')}>Approve</button>
-            <button className="flex-1 text-red-700" disabled={busy} onClick={() => confirm('Reject this loan?') && run(() => db.rpc('decide_loan', { p_id: l.id, p_approve: false }), 'Loan rejected')}>Reject</button></div>)}
-        {['pending', 'approved'].includes(l.status) && (l.created_by === me || can('loans.self_approve')) && <button className="w-full py-2 text-red-700 underline" disabled={busy} onClick={() => confirm('Cancel this loan application?') && run(() => db.rpc('cancel_loan', { p_id: l.id }), 'Loan application cancelled')}>Cancel application</button>}
+              <button className="flex-1 text-red-700" disabled={busy} onClick={() => confirm('Reject this loan?') && run(() => db.rpc('decide_loan', { p_id: l.id, p_approve: false }), 'Loan rejected')}>Reject</button></div>)}
+        <Repayments loan={l} rows={reps.rows} reversals={reversals.rows} can={can} run={run} busy={busy} />
+        {['pending', 'under_review', 'approved'].includes(l.status) && (l.created_by === me || can('loans.self_approve')) && <button className="w-full py-2 text-red-700 underline" disabled={busy} onClick={() => confirm('Cancel this loan application?') && run(() => db.rpc('cancel_loan', { p_id: l.id }), 'Loan application cancelled')}>Cancel application</button>}
         {l.status === 'approved' && can('loans.disburse') && <button className="btn w-full" disabled={busy} onClick={() => confirm(`Pay out ${money(l.approved)}, less any fees?`) && run(() => db.rpc('disburse_loan', { p_id: l.id }), 'Loan paid out')}>Pay out loan</button>}
         {l.status === 'disbursed' && can('loans.repay') && <form className="flex gap-2" onChange={() => setKey(crypto.randomUUID())} onSubmit={async e => { const form = e.currentTarget, v = values(e); if (!confirm(`Record repayment of ${money(+v.amount)}?`)) return; if (await run(() => db.rpc('record_repayment', { p_loan: l.id, p_amount: v.amount, p_key: key }), 'Repayment recorded')) form.reset() }}>
           <input name="amount" type="number" step="0.01" min="0.01" placeholder="Amount (GH₵)" aria-label="Repayment amount" required /><button className="btn" disabled={busy}>Repay</button></form>}
       </div> })}
     {!loans.length && <p className="text-gray-500">No loans yet.</p>}
-    {can('loans.create') && active.length > 0 && <form className="card space-y-2" onSubmit={async e => { const form = e.currentTarget, v = values(e); if (await run(() => db.rpc('apply_loan', { p_customer: c.id, p_product: v.product, p_amount: v.amount, p_periods: +v.periods }), 'Loan application saved')) form.reset() }}>
+    {can('loans.create') && active.length > 0 && <form className="card space-y-2" onSubmit={async e => { const form = e.currentTarget, v = values(e); if (await run(() => db.rpc('apply_loan', { p_customer: c.id, p_product: v.product, p_amount: v.amount, p_periods: +v.periods, p_details: loanDetails(v) }), 'Application submitted for review. You can add documents under it.')) { form.reset(); setDraft({ product: '', amount: '', periods: '' }) } }}
+      onChange={e => { const f = new FormData(e.currentTarget); setDraft({ product: String(f.get('product')), amount: String(f.get('amount')), periods: String(f.get('periods')) }) }}>
       <h3 className="font-bold text-forest">New loan</h3>
       <select name="product" aria-label="Loan type">{active.map(p => <option key={p.id} value={p.id}>{p.name}: {p.rate_percent}% per {p.frequency} period</option>)}</select>
       <input name="amount" type="number" step="0.01" min="1" placeholder="Loan amount (GH₵)" aria-label="Loan amount" required />
       <input name="periods" type="number" min="1" placeholder="Number of repayments" aria-label="Number of repayments" required />
-      <button className="btn w-full" disabled={busy}>Apply for loan</button></form>}
+      {estimate && <p className={`rounded-lg p-3 text-sm ${estimate.interest > +draft.amount / 2 ? 'bg-amber-100 text-amber-900' : 'bg-mint'}`}>Customer will repay <b>{money(estimate.total)}</b>, of which interest is <b>{money(estimate.interest)}</b>.</p>}
+      <LoanFields />
+      <button className="btn w-full" disabled={busy}>Submit application</button></form>}
     {!products.loading && !active.length && (can('settings.manage') ? <form className="card space-y-2" onSubmit={async e => { const v = values(e); await run(() => db.from('loan_products').insert({ name: v.name, method: v.method, rate_percent: v.rate, frequency: v.frequency, max_periods: +v.max }), 'Loan type created') }}>
       <h3 className="font-bold text-forest">Create your first loan type</h3>
       <input name="name" placeholder="Name, such as Business loan" aria-label="Name" required />
@@ -328,7 +366,7 @@ function History({ c, accounts }: { c: any; accounts: any[] }) {
     fetchAll(() => db.from('loan_repayments').select('*, loans!inner(customer_id, loan_no)').eq('loans.customer_id', c.id).order('created_at', { ascending: false }).order('id')),
   ]).then(([x, y]) => {
     setRows([...(x.data ?? []).map((r: any) => ({ ...r, label: r.txn_type, account: accounts.find(a => a.account_id === r.account_id)?.account_number, by: r.initiated_by })),
-      ...(y.data ?? []).map((r: any) => ({ ...r, label: 'loan repayment', status: 'posted', account: 'LN-' + String(r.loans.loan_no).padStart(5, '0'), by: r.received_by }))].sort((a, b) => b.created_at.localeCompare(a.created_at)))
+      ...(y.data ?? []).map((r: any) => ({ ...r, label: 'loan repayment', status: r.reversed_at ? 'reversed' : 'posted', account: 'LN-' + String(r.loans.loan_no).padStart(5, '0'), by: r.received_by }))].sort((a, b) => b.created_at.localeCompare(a.created_at)))
     setError(x.error?.message ?? y.error?.message ?? ''); setLoading(false) }) }, [c.id, accounts.length])
   if (open) return <Receipt c={c} r={open} by={who(open.by)} onClose={() => setOpen(undefined)} />
   return <section className="card"><h3 className="font-bold text-forest">Transaction history</h3><State s={{ rows, loading, error }} empty="No transactions yet." />
@@ -337,12 +375,13 @@ function History({ c, accounts }: { c: any; accounts: any[] }) {
 }
 
 const docKinds = ['Customer photo', 'Ghana Card front', 'Ghana Card back', 'Other document']
-function Documents({ c, can }: { c: any; can: (p: string) => boolean }) {
+function Documents({ c, can, loan }: { c: any; can: (p: string) => boolean; loan?: string }) {
+  const kinds = loan ? loanDocs.map(k => `${loan} ${k}`) : docKinds
   const [files, setFiles] = useState<any[]>(), [photo, setPhoto] = useState(''), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false), [n, setN] = useState(0)
   const bucket = db.storage.from('customer-documents')
   useEffect(() => { bucket.list(c.id, { limit: 100, sortBy: { column: 'created_at', order: 'desc' } }).then(async ({ data, error }) => {
-    setFiles(data ?? []); if (error) setMsg(error.message)
-    const p = data?.find(f => f.name.startsWith('Customer photo'))
+    setFiles((data ?? []).filter(f => !loan || f.name.startsWith(loan + ' '))); if (error) setMsg(error.message)
+    const p = !loan && data?.find(f => f.name.startsWith('Customer photo'))
     if (p) setPhoto((await bucket.createSignedUrl(`${c.id}/${p.name}`, 300)).data?.signedUrl ?? '') }) }, [c.id, n])
   const open = async (name: string) => { const { data, error } = await bucket.createSignedUrl(`${c.id}/${name}`, 60, { download: true }); if (error) setMsg(error.message); else location.assign(data.signedUrl) }
   return <section className="card space-y-3">
@@ -353,7 +392,7 @@ function Documents({ c, can }: { c: any; can: (p: string) => boolean }) {
       setBusy(true); setMsg('')
       const { error } = await bucket.upload(`${c.id}/${data.get('kind')}__${Date.now()}.${file.name.split('.').pop()?.toLowerCase()}`, file, { contentType: file.type })
       setBusy(false); setMsg(error?.message ?? 'Uploaded'); if (!error) { form.reset(); setN(n + 1) } }}>
-      <select name="kind" aria-label="Document type">{docKinds.map(k => <option key={k}>{k}</option>)}</select>
+      <select name="kind" aria-label="Document type">{kinds.map(k => <option key={k}>{k}</option>)}</select>
       <input name="file" type="file" aria-label="Choose file" accept="image/jpeg,image/png,image/webp,application/pdf" required />
       <button className="btn w-full" disabled={busy}>{busy ? 'Uploading…' : 'Upload'}</button></form>}
     <p role="status" className="text-forest">{msg}</p>
@@ -522,9 +561,14 @@ function CustomerApprovals({ me }: { me: string }) {
 function Approvals({ me }: { me: string }) {
   const [n, setN] = useState(0), [msg, setMsg] = useState('')
   const t = useRows('financial_transactions', '*,customers(full_name),initiator:staff_profiles!financial_transactions_initiated_by_fkey(full_name)', n)
+  const v = useRows('loan_repayment_reversals', '*,loan_repayments(amount,reference,loans(loan_no,customers(full_name))),requester:staff_profiles!loan_repayment_reversals_requested_by_fkey(full_name)', n)
+  const reversals = v.rows.filter(r => r.status === 'pending')
+  const decideReversal = async (id: string, ok: boolean) => { if (!confirm(ok ? 'Approve this repayment reversal?' : 'Reject this repayment reversal?')) return; const { error } = await db.rpc('decide_repayment_reversal', { p_id: id, p_approve: ok }); setMsg(error?.message ?? (ok ? 'Approved' : 'Rejected')); setN(n + 1) }
   const pending = t.rows.filter(r => r.status === 'pending')
   const decide = async (id: string, ok: boolean) => { if (!confirm(ok ? 'Approve this transaction?' : 'Reject this transaction?')) return; const { error } = await db.rpc('decide_transaction', { p_id: id, p_approve: ok }); setMsg(error?.message ?? (ok ? 'Approved' : 'Rejected')); setN(n + 1) }
-  return <div><p>{msg}</p><State s={{ ...t, rows: pending }} empty="Nothing is waiting for approval." />
+  return <div><p>{msg}</p><State s={{ ...t, loading: t.loading || v.loading, error: t.error ?? v.error, rows: [...pending, ...reversals] }} empty="Nothing is waiting for approval." />
+    {reversals.map(r => <div className="row" key={r.id}><span>{r.loan_repayments?.loans?.customers?.full_name ?? 'Customer'}: <b>{money(r.loan_repayments?.amount)}</b><br /><small>Loan repayment reversal ({r.loan_repayments?.loans && loanNo(r.loan_repayments.loans.loan_no)}, {r.loan_repayments?.reference}) requested by {r.requester?.full_name ?? 'another staff member'}<br />Reason: {r.reason}</small></span>
+      {r.requested_by === me ? <small>Someone else must approve this</small> : <span className="flex gap-2"><button className="btn" onClick={() => decideReversal(r.id, true)}>Approve</button><button className="px-3 text-red-700" onClick={() => decideReversal(r.id, false)}>Reject</button></span>}</div>)}
     {pending.map(r => <div className="row" key={r.id}><span>{r.customers?.full_name}: <b>{money(r.amount)}</b><br /><small>{r.reversal_of ? `Reversal (${r.txn_type}) requested by` : `${r.txn_type} recorded by`} {r.initiator?.full_name ?? 'another staff member'}{r.reason && <><br />Reason: {r.reason}</>}</small></span>
       {r.initiated_by === me ? <small>Someone else must approve this</small> : <span className="flex gap-2"><button className="btn" onClick={() => decide(r.id, true)}>Approve</button><button className="px-3 text-red-700" onClick={() => decide(r.id, false)}>Reject</button></span>}</div>)}
   </div>
@@ -728,7 +772,7 @@ function Field({ me, can }: { me: string; can: (p: string) => boolean }) {
   const mine = customers.rows.filter(c => assigned.rows.some(a => a.customer_id === c.id && a.staff_id === me))
   const myAreas = workerAreas.rows.filter(a => a.staff_id === me).map(a => area(a.area_id))
   const since = new Date(Date.now() - (days - 1) * 864e5).toISOString().slice(0, 10)
-  const collected = [...tx.rows.filter(t => t.txn_type === 'deposit' && t.status === 'posted').map(t => ({ by: t.initiated_by, customer: t.customer_id, amount: +t.amount, at: t.created_at })), ...reps.rows.map(r => ({ by: r.received_by, customer: undefined, amount: +r.amount, at: r.created_at }))].filter(x => x.at.slice(0, 10) >= since)
+  const collected = [...tx.rows.filter(t => t.txn_type === 'deposit' && t.status === 'posted').map(t => ({ by: t.initiated_by, customer: t.customer_id, amount: +t.amount, at: t.created_at })), ...reps.rows.filter(r => !r.reversed_at).map(r => ({ by: r.received_by, customer: undefined, amount: +r.amount, at: r.created_at }))].filter(x => x.at.slice(0, 10) >= since)
   const group = (label: (x: typeof collected[number]) => string | undefined) => Object.entries(collected.reduce<Record<string, number>>((o, x) => { const k = label(x); if (k) o[k] = (o[k] ?? 0) + Math.round(x.amount * 100); return o }, {})).sort((a, b) => b[1] - a[1])
   const done = (error: { message: string; code?: string } | null, ok: string) => { setMsg(error ? (error.code === '23514' ? 'Complete that customer’s profile first (ID and addresses).' : error.message) : ok); setN(x => x + 1) }
   const found = mine.filter(c => `${c.full_name} ${c.phone} ${c.customer_code}`.toLowerCase().includes(q.toLowerCase()))
