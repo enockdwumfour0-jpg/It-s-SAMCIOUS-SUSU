@@ -84,16 +84,61 @@ function Home({ can, go, me, last, signOut }: { can: (p: string) => boolean; go:
   </div>
 }
 
+const fields: [string, string, string?][] = [['full_name', 'Full name'], ['phone', 'Phone', 'tel'], ['alt_phone', 'Alternative phone', 'tel'], ['date_of_birth', 'Date of birth', 'date'], ['gender', 'Gender'], ['residential_address', 'Residential address'], ['digital_address', 'Digital address'], ['occupation', 'Occupation'], ['employer', 'Employer or business'], ['next_of_kin', 'Next of kin'], ['next_of_kin_phone', 'Next of kin phone', 'tel'], ['id_type', 'ID type'], ['id_number', 'ID number'], ['status', 'Status']]
+const choices: Record<string, string[]> = { gender: ['Female', 'Male'], id_type: ['Ghana Card', 'Passport', 'Voter ID', "Driver's licence"], status: ['active', 'inactive'] }
+const custNo = (n: number) => 'SS-' + String(n).padStart(5, '0')
+
+function CustomerForm({ initial, onSaved, onCancel }: { initial?: any; onSaved: () => void; onCancel: () => void }) {
+  const [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
+  return <form className="card space-y-3" onSubmit={async e => {
+    const v = Object.fromEntries(Object.entries(values(e)).map(([k, x]) => [k, x.trim() || null]))
+    setBusy(true)
+    const r = initial ? await db.from('customers').update(v).eq('id', initial.id).select('id') : await db.from('customers').insert(v).select('id')
+    setBusy(false)
+    if (r.error) setMsg(r.error.code === '23505' ? 'A customer with this ID number is already registered.' : r.error.message)
+    else if (!r.data?.length) setMsg('You are not allowed to change this customer.')
+    else onSaved() }}>
+    {fields.filter(f => initial || f[0] !== 'status').map(([k, label, type]) => <label key={k} className="block text-sm text-gray-600">{label}
+      {choices[k] ? <select name={k} defaultValue={initial?.[k] ?? (k === 'status' ? 'active' : '')}>{k !== 'status' && <option value="">Choose</option>}{choices[k].map(o => <option key={o}>{o}</option>)}</select>
+        : <input name={k} type={type ?? 'text'} defaultValue={initial?.[k] ?? ''} required={k === 'full_name' || k === 'phone'} pattern={k === 'phone' ? '0[0-9]{9}' : undefined} title={k === 'phone' ? '10 digits starting with 0' : undefined} />}</label>)}
+    <p role="alert" className="text-red-700">{msg}</p>
+    <button className="btn w-full" disabled={busy}>{busy ? 'Saving…' : initial ? 'Save changes' : 'Register customer'}</button>
+    <button type="button" className="w-full py-2 text-forest underline" onClick={onCancel}>Cancel</button>
+  </form>
+}
+
+function Profile({ c }: { c: any }) {
+  const a = useRows('account_balances', '*'), t = useRows('financial_transactions', '*')
+  const accounts = a.rows.filter(r => r.customer_id === c.id), history = t.rows.filter(r => r.customer_id === c.id)
+  return <>
+    <section className="card"><h3 className="font-bold text-forest">Savings account</h3><State s={{ ...a, rows: accounts }} empty="No account you can view." />
+      {accounts.map(r => <div className="row" key={r.account_id}><span>{r.account_number}</span><b>{money(r.balance)}</b></div>)}</section>
+    <section className="card"><h3 className="font-bold text-forest">Recent transactions</h3><State s={{ ...t, rows: history }} empty="No transactions yet." />
+      {history.slice(0, 10).map(r => <div className="row" key={r.id}><span className="capitalize">{r.txn_type}, {r.status}<small className="block text-gray-500">{new Date(r.created_at).toLocaleString('en-GH')}</small></span><b>{money(r.amount)}</b></div>)}</section>
+    <section className="card"><h3 className="font-bold text-forest">Personal details</h3>
+      {fields.slice(1).map(([k, label]) => <div className="row" key={k}><span className="text-gray-500">{label}</span><span>{c[k] ?? 'Not recorded'}</span></div>)}</section>
+  </>
+}
+
 function Customers({ can }: { can: (p: string) => boolean }) {
-  const [n, setN] = useState(0), [q, setQ] = useState(''), [msg, setMsg] = useState('')
-  const s = useRows('customers', 'id,full_name,phone', n)
+  const [n, setN] = useState(0), [q, setQ] = useState(''), [open, setOpen] = useState<string>(), [edit, setEdit] = useState<'new' | 'edit'>()
+  const s = useRows('customers', '*', n)
+  const c = s.rows.find(r => r.id === open)
+  const saved = () => { setEdit(undefined); setN(n + 1) }
+  if (edit) return <CustomerForm initial={edit === 'edit' ? c : undefined} onSaved={saved} onCancel={() => setEdit(undefined)} />
+  if (c) return <div className="space-y-3">
+    <button className="py-2 text-forest underline" onClick={() => setOpen(undefined)}>Back to customers</button>
+    <div className="card flex items-center gap-3"><Avatar name={c.full_name} /><h2 className="flex-1 font-bold">{c.full_name}<small className="block font-normal text-gray-500">{custNo(c.customer_no)}, {c.status}</small></h2>
+      {can('customers.edit') && <button className="btn" onClick={() => setEdit('edit')}>Edit</button>}</div>
+    <Profile c={c} />
+  </div>
+  const found = s.rows.filter(r => `${r.full_name} ${r.phone} ${custNo(r.customer_no)}`.toLowerCase().includes(q.toLowerCase()))
   return <div>
-    {can('customers.register') && <form className="mb-4 space-y-2" onSubmit={async e => { const form = e.currentTarget; const v = values(e); const { error } = await db.from('customers').insert(v); setMsg(error?.message ?? 'Customer registered'); if (!error) { form.reset(); setN(n + 1) } }}>
-      <input name="full_name" placeholder="Full name" required /><input name="phone" placeholder="Phone" pattern="0[0-9]{9}" title="10 digits starting with 0" required />
-      <button className="btn">Register customer</button><p>{msg}</p></form>}
-    <input placeholder="Search name or phone" value={q} onChange={e => setQ(e.target.value)} />
-    <State s={s} empty="No customers yet." />
-    {s.rows.filter(r => (r.full_name + r.phone).toLowerCase().includes(q.toLowerCase())).map(r => <div className="card mt-2 flex items-center gap-3" key={r.id}><Avatar name={r.full_name} /><span className="font-semibold">{r.full_name}<small className="block font-normal text-gray-500">{r.phone}</small></span></div>)}
+    {can('customers.register') && <button className="btn mb-3 w-full" onClick={() => setEdit('new')}>Register new customer</button>}
+    <input type="search" aria-label="Search customers" placeholder="Search name, phone or customer ID" value={q} onChange={e => setQ(e.target.value)} />
+    <State s={s} empty="No customers yet. Register your first one." />
+    {!!s.rows.length && !found.length && <p className="py-3 text-gray-500">No customer matches that search.</p>}
+    {found.map(r => <button className="card mt-2 flex w-full items-center gap-3 text-left" key={r.id} onClick={() => setOpen(r.id)}><Avatar name={r.full_name} /><span className="font-semibold">{r.full_name}<small className="block font-normal text-gray-500">{custNo(r.customer_no)}, {r.phone}</small></span></button>)}
   </div>
 }
 
