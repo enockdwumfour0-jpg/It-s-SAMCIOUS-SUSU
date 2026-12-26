@@ -171,7 +171,7 @@ function StaffHome({ can, roles, go, me, signOut }: { can: (p: string) => boolea
   const open = s.rows.find(r => r.staff_id === me && !r.closed_at)
   const m = (v: unknown) => d ? money(Number(v)) : err ? '—' : '…'
   const time = (d: string) => new Date(d).toLocaleString('en-GH', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
-  const actions = ([['Deposit', 'Deposit', can('savings.deposit'), () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', can('savings.withdraw'), () => go('Transactions', 'withdrawal')], ['Customers', can('loans.repay') ? 'My customers and loan repayments' : 'Customers', can('customers.view') || can('customers.view_assigned') || can('customers.register'), () => go('Customers')]] as [string, string, boolean, () => void][]).filter(x => x[2])
+  const actions = ([['Customers', 'Register customer', can('customers.register'), () => go('Customers', 'new')], ['Deposit', 'Deposit', can('savings.deposit'), () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', can('savings.withdraw'), () => go('Transactions', 'withdrawal')], ['Customers', can('loans.repay') ? 'My customers and loan repayments' : 'Customers', can('customers.view') || can('customers.view_assigned') || can('customers.register'), () => go('Customers')]] as [string, string, boolean, () => void][]).filter(x => x[2])
   return <div>
     <header className="flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-4 text-white md:rounded-t-2xl"><Avatar name={name} />
       <p className="flex-1 leading-tight"><b className="block">{name}</b><small className="text-emerald-100 capitalize">{roles.join(', ').replaceAll('_', ' ')}</small></p>
@@ -183,7 +183,7 @@ function StaffHome({ can, roles, go, me, signOut }: { can: (p: string) => boolea
         {!s.loading && !s.error && <><p className="mt-1 text-sm">{open ? `Since ${time(open.opened_at)} with ${money(open.opening_cash)}.` : 'Open it before you take or pay out cash, so the money is counted.'}</p>
           <button className="btn mt-3 w-full" onClick={() => go('Teller')}>{open ? 'Count cash and close' : 'Open cash session'}</button></>}
       </section>}
-      <div className="grid grid-cols-2 gap-3">{actions.map(([icon, label, , act]) => <button key={label} onClick={act} className={`flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl p-3 font-bold ${icon === 'Customers' ? 'col-span-2 !min-h-14 border border-forest bg-white text-forest' : 'bg-forest text-white'}`}><span className={icon === 'Customers' ? '' : 'text-gold'}><Icon n={icon} /></span>{label}</button>)}</div>
+      <div className="grid grid-cols-2 gap-3">{actions.map(([icon, label, , act]) => <button key={label} onClick={act} className={`flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl p-3 font-bold ${icon === 'Customers' ? 'col-span-2 !min-h-14 border border-forest bg-white text-forest' : 'bg-forest text-white'}`}><span className={icon === 'Customers' ? 'hidden' : 'text-gold'}><Icon n={icon} /></span>{label}</button>)}</div>
       <section className="grid grid-cols-2 gap-2"><div className="card !p-3"><p className="text-xs text-gray-500">My customers</p><b className="text-lg text-forest">{d ? d.customers : '…'}</b></div><div className="card !p-3"><p className="text-xs text-gray-500">Their savings</p><b className="text-lg text-forest tabular-nums">{m(d?.savings)}</b></div></section>
       <div className="flex rounded-full bg-gray-200 p-1 text-sm">{['Today', '7 days', 'This month', 'All time'].map(v => <button key={v} aria-pressed={v === period} onClick={() => setPeriod(v)} className={`min-h-11 flex-1 rounded-full ${v === period ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{v}</button>)}</div>
       {err && <p role="alert" className="text-red-700">{err}</p>}
@@ -239,7 +239,7 @@ function Receipt({ c, r, by, onClose }: { c: any; r: any; by: string; onClose: (
   const lines: [string, string][] = [['Receipt number', r.reference], ['Customer', c.full_name], ['Customer ID', c.customer_code], ['Account', r.account ?? 'Not available'], ['Transaction type', r.label], ['Date and time', new Date(r.created_at).toLocaleString('en-GH', { dateStyle: 'medium', timeStyle: 'short' })], ['Staff member', by], ['Status', final ? 'Confirmed' : r.status]]
   if (+r.penalty > 0) lines.push(['Includes late penalty', money(r.penalty)])
   return <div>
-    <button className="mb-2 py-2 text-forest underline print:hidden" onClick={onClose}>Back to history</button>
+    <button className="mb-2 py-2 text-forest underline print:hidden" onClick={onClose}>Back</button>
     <section id="receipt" className="card">
       <div className="border-b-2 border-gold pb-3 text-center"><img src={logo} alt="" className="mx-auto h-20" /><h3 className="font-bold text-forest">Samcious Susu Savings and Loan</h3><p className="text-sm">{final ? 'Official receipt' : 'Not a final receipt'}</p></div>
       <p className="py-3 text-center text-3xl font-bold">{money(r.amount)}</p>
@@ -334,8 +334,8 @@ function Import({ onDone }: { onDone: () => void }) {
   </div>
 }
 
-function Customers({ can, me }: { can: (p: string) => boolean; me: string }) {
-  const [importing, setImporting] = useState(false), [n, setN] = useState(0), [q, setQ] = useState(''), [open, setOpen] = useState<string>(), [edit, setEdit] = useState<'new' | 'edit'>()
+function Customers({ can, me, start }: { can: (p: string) => boolean; me: string; start?: string }) {
+  const [importing, setImporting] = useState(false), [n, setN] = useState(0), [q, setQ] = useState(''), [open, setOpen] = useState<string>(), [edit, setEdit] = useState<'new' | 'edit' | undefined>(start === 'new' ? 'new' : undefined)
   const s = useRows('customers', '*', n)
   const c = s.rows.find(r => r.id === open)
   const saved = () => { setEdit(undefined); setN(n + 1) }
@@ -361,25 +361,42 @@ function Customers({ can, me }: { can: (p: string) => boolean; me: string }) {
 const kindOf = (rows: any[], id: string) => rows.find(r => r.id === id)?.savings_products?.name ?? 'Savings'
 
 function Transactions({ can, start }: { can: (p: string) => boolean; start?: string }) {
-  const [n, setN] = useState(0), [key, setKey] = useState(() => crypto.randomUUID()), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false), [who, setWho] = useState('')
+  const [n, setN] = useState(0), [key, setKey] = useState(() => crypto.randomUUID()), [msg, setMsg] = useState<{ text: string; bad?: boolean }>(), [busy, setBusy] = useState(false), [who, setWho] = useState('')
+  const [type, setType] = useState(start === 'withdrawal' || !can('savings.deposit') ? 'withdrawal' : 'deposit'), [filter, setFilter] = useState('All'), [shown, setShown] = useState<any>()
   const accts = useRows('account_balances', '*', n), kinds = useRows('savings_accounts', 'id,savings_products(name)', n)
-  const c = useRows('customers', 'id,full_name,phone')
-  const t = useRows('financial_transactions', '*,customers(full_name)', n)
-  return <div>
-    {(can('savings.deposit') || can('savings.withdraw')) && <form className="mb-4 space-y-2" onChange={() => setKey(crypto.randomUUID())} onSubmit={async e => {
+  const c = useRows('customers', 'id,full_name,phone'), staff = useRows('staff_profiles', 'id,full_name')
+  const t = useRows('financial_transactions', '*,customers(full_name,customer_code)', n)
+  const word = type === 'deposit' ? 'deposit' : 'withdrawal'
+  if (shown) return <Receipt c={shown.customers ?? { full_name: 'Customer', customer_code: 'Not available' }} r={{ ...shown, label: shown.txn_type, account: accts.rows.find(a => a.account_id === shown.account_id)?.account_number }} by={staff.rows.find(p => p.id === shown.initiated_by)?.full_name ?? 'Staff'} onClose={() => setShown(undefined)} />
+  const list = t.rows.filter(r => filter === 'All' || (filter === 'Pending' ? r.status === 'pending' : r.txn_type === (filter === 'Deposits' ? 'deposit' : 'withdrawal')))
+  const day = (d: string) => new Date(d).toLocaleDateString('en-GH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+  const badge: Record<string, string> = { posted: 'bg-mint text-forest', pending: 'bg-amber-100 text-amber-900', rejected: 'bg-red-100 text-red-800' }
+  return <div className="space-y-4">
+    {(can('savings.deposit') || can('savings.withdraw')) && <form className="card space-y-3" onChange={() => setKey(crypto.randomUUID())} onSubmit={async e => {
       const form = e.currentTarget, v = values(e)
-      if (!confirm(`Record ${v.type} of ${money(+v.amount)}?`)) return
-      setBusy(true)
-      const { data, error } = await db.rpc('record_transaction', { p_type: v.type, p_customer: v.customer, p_amount: v.amount, p_key: key, p_account: v.account })
-      setBusy(false); setMsg(error?.message ?? `${data.reference}: ${data.status}`)
+      if (!confirm(`Record ${word} of ${money(+v.amount)} for ${c.rows.find(r => r.id === v.customer)?.full_name}?`)) return
+      setBusy(true); setMsg(undefined)
+      const { data, error } = await db.rpc('record_transaction', { p_type: type, p_customer: v.customer, p_amount: v.amount, p_key: key, p_account: v.account })
+      setBusy(false); setMsg(error ? { text: error.message, bad: true } : { text: data.status === 'pending' ? `Withdrawal sent for approval. Do not pay out yet.` : `${type === 'deposit' ? 'Deposit' : 'Withdrawal'} recorded.` })
       if (!error) { form.reset(); setWho(''); setKey(crypto.randomUUID()); setN(n + 1) } }}>
-      <select name="type" defaultValue={start}>{can('savings.deposit') && <option value="deposit">Deposit</option>}{can('savings.withdraw') && <option value="withdrawal">Withdrawal</option>}</select>
-      <select name="customer" aria-label="Customer" required onChange={e => setWho(e.target.value)}><option value="">Choose customer</option>{c.rows.map(r => <option key={r.id} value={r.id}>{r.full_name} ({r.phone})</option>)}</select>
-      <select name="account" aria-label="Savings account" key={who} required>{accts.rows.filter(r => r.customer_id === who).map(r => <option key={r.account_id} value={r.account_id}>{kindOf(kinds.rows, r.account_id)} {r.account_number}: {money(r.balance)}</option>)}</select>
-      <input name="amount" type="number" min="0.01" step="0.01" placeholder="Amount (GH₵)" required />
-      <button className="btn" disabled={busy}>Record transaction</button><p>{msg}</p></form>}
-    <State s={t} empty="No transactions yet." />
-    {[...t.rows].sort((a, b) => b.created_at.localeCompare(a.created_at)).map(r => <div className="row" key={r.id}><span>{r.customers?.full_name ?? 'Customer'}<br /><small>{r.txn_type}, {r.status}, {new Date(r.created_at).toLocaleString('en-GH')}<br />{r.reference}</small></span><b>{money(r.amount)}</b></div>)}
+      {can('savings.deposit') && can('savings.withdraw') && <div className="flex rounded-full bg-gray-100 p-1">{['deposit', 'withdrawal'].map(k => <button type="button" key={k} aria-pressed={k === type} onClick={() => { setType(k); setKey(crypto.randomUUID()); setMsg(undefined) }} className={`min-h-11 flex-1 rounded-full capitalize ${k === type ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{k}</button>)}</div>}
+      <label className="block text-sm font-medium text-gray-700">Customer<select name="customer" required value={who} onChange={e => setWho(e.target.value)}><option value="">Choose a customer</option>{c.rows.map(r => <option key={r.id} value={r.id}>{r.full_name} ({r.phone})</option>)}</select></label>
+      <label className="block text-sm font-medium text-gray-700">Savings account<select name="account" key={who} required disabled={!who}>{accts.rows.filter(r => r.customer_id === who).map(r => <option key={r.account_id} value={r.account_id}>{kindOf(kinds.rows, r.account_id)} {r.account_number}: {money(r.balance)}</option>)}</select></label>
+      <label className="block text-sm font-medium text-gray-700">Amount (GH₵)<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="0.00" className="text-2xl font-bold tabular-nums" required /></label>
+      <button className="btn w-full" disabled={busy}>{busy ? 'Recording…' : `Record ${word}`}</button>
+      {msg && <p role="status" className={`rounded-lg p-3 ${msg.bad ? 'bg-red-50 text-red-800' : 'bg-mint text-forest'}`}>{msg.text}</p>}</form>}
+    <section>
+      <h2 className="mb-2 font-bold text-forest">Transaction history</h2>
+      <div className="mb-2 flex gap-2">{['All', 'Deposits', 'Withdrawals', 'Pending'].map(f => <button key={f} aria-pressed={f === filter} onClick={() => setFilter(f)} className={`min-h-10 flex-1 rounded-full border text-sm ${f === filter ? 'border-forest bg-forest font-semibold text-white' : 'border-gray-300 bg-white text-gray-600'}`}>{f}</button>)}</div>
+      <State s={{ ...t, rows: list }} empty="No transactions to show." />
+      {list.map((r, i) => <div key={r.id}>
+        {(!i || day(list[i - 1].created_at) !== day(r.created_at)) && <h3 className="pt-3 pb-1 text-sm font-semibold text-gray-500">{day(r.created_at)}</h3>}
+        <button className="card mb-2 flex w-full items-center gap-3 !p-3 text-left" onClick={() => { setShown(r); scrollTo(0, 0) }}>
+          <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-full ${r.txn_type === 'deposit' ? 'bg-mint text-forest' : 'bg-amber-50 text-amber-800'}`}><Icon n={r.txn_type === 'deposit' ? 'Deposit' : 'Withdraw'} /></span>
+          <span className="min-w-0 flex-1"><b className="block truncate">{r.customers?.full_name ?? 'Customer'}</b><small className="block text-gray-500"><span className="capitalize">{r.txn_type}</span>, {new Date(r.created_at).toLocaleTimeString('en-GH', { hour: 'numeric', minute: '2-digit' })}</small></span>
+          <span className="text-right"><b className={`block tabular-nums ${r.txn_type === 'deposit' ? 'text-emerald-700' : 'text-gray-900'}`}>{r.txn_type === 'deposit' ? '+' : '−'}{money(r.amount)}</b><small className={`inline-block rounded-full px-2 py-0.5 capitalize ${badge[r.status] ?? ''}`}>{r.status === 'posted' ? 'Confirmed' : r.status}</small></span>
+        </button></div>)}
+    </section>
   </div>
 }
 
@@ -642,7 +659,7 @@ function App() {
       {tab === 'Home' && (can('reports.generate') || access.roles.includes('super_admin')) ? <Dashboard can={can} me={user} signOut={() => db.auth.signOut()} go={x => setTab(x)} />
         : tab === 'Home' ? <StaffHome can={can} roles={access.roles} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : <div className="p-4">{['Profile', 'Teller', 'Field', 'Accounting', 'Staff'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
-          {tab === 'Customers' && <Customers can={can} me={user} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <Approvals me={user} />}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
+          {tab === 'Customers' && <Customers can={can} me={user} start={start} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <Approvals me={user} />}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
     </main>
   </div>
 }
