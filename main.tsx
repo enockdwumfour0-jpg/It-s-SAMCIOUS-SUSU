@@ -45,45 +45,6 @@ const Round = ({ n, label, onClick }: { n: string; label: string; onClick: () =>
 const Icon = ({ n }: { n: string }) => <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[n]} /></svg>
 const Avatar = ({ name }: { name: string }) => <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-mint font-bold text-forest">{name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase()}</span>
 
-function Home({ can, go, me, last, signOut }: { can: (p: string) => boolean; go: (t: string, type?: string) => void; me: string; last?: string; signOut: () => void }) {
-  const staff = useRows('staff_profiles', 'id,full_name')
-  const t = useRows('financial_transactions', 'id,txn_type,amount,status,created_at,customers(full_name)')
-  const [hide, setHide] = useState(true), [view, setView] = useState('Recent activities')
-  const name = staff.rows.find(r => r.id === me)?.full_name ?? 'Colleague'
-  const days = [...Array(7)].map((_, i) => new Date(Date.now() - (6 - i) * 864e5).toISOString().slice(0, 10))
-  const total = (k: string, d: string) => t.rows.filter(r => r.txn_type === k && r.status === 'posted' && r.created_at.startsWith(d)).reduce((a, r) => a + Math.round(r.amount * 100), 0) / 100
-  const week = days.map(d => total('deposit', d)), max = Math.max(...week, 1)
-  const wait = t.rows.filter(r => r.status === 'pending').length
-  const amount = (n: number) => t.loading ? '…' : t.error ? '—' : hide ? 'GH₵ XXXX.XX' : money(n)
-  return <div>
-    <section className="bg-forest px-5 pt-8 pb-16 text-white md:rounded-t-3xl">
-      <div className="flex items-center gap-3"><Avatar name={name} />
-        <p className="flex-1 font-light">Welcome,<b className="block text-lg">{name}</b>{last && <small className="block text-emerald-100">Last sign in {new Date(last).toLocaleString('en-GH', { dateStyle: 'medium', timeStyle: 'short' })}</small>}</p>
-        {can('transactions.approve') && <button className="relative p-2 text-gold" aria-label={`${wait} waiting for approval`} onClick={() => go('Approvals')}><Icon n="Bell" />{wait > 0 && <span className="absolute top-0 right-0 rounded-full bg-red-600 px-1.5 text-xs text-white">{wait}</span>}</button>}
-        <button className="p-2 text-gold" aria-label="Sign out" onClick={signOut}><Icon n="Out" /></button></div>
-    </section>
-    <section className="-mt-10 rounded-t-[3rem] rounded-b-3xl bg-white px-5 py-6 text-center shadow-md">
-      <p>Deposits today</p>
-      <p className="mt-3 flex items-center justify-center gap-3 text-2xl font-semibold tabular-nums">{amount(total('deposit', days[6]))}<button aria-label={hide ? 'Show amounts' : 'Hide amounts'} aria-pressed={!hide} className={hide ? 'p-2 text-gray-400' : 'p-2 text-forest'} onClick={() => setHide(!hide)}><Icon n="Eye" /></button></p>
-      <p className="text-sm text-gray-500">Withdrawals {amount(total('withdrawal', days[6]))}</p>
-    </section>
-    <div className="px-5">
-      {t.error && <p role="alert" className="mt-3 text-red-700">{t.error}</p>}
-      <h2 className="mt-6 mb-3 font-bold">Quick access</h2>
-      <div className="grid grid-cols-4 gap-2">
-        {can('savings.deposit') && <Round n="Deposit" label="Deposit" onClick={() => go('Transactions', 'deposit')} />}
-        {can('savings.withdraw') && <Round n="Withdraw" label="Withdraw" onClick={() => go('Transactions', 'withdrawal')} />}
-        {(can('customers.view') || can('customers.view_assigned') || can('customers.register')) && <Round n="Customers" label="Customers" onClick={() => go('Customers')} />}
-        {can('transactions.approve') && <Round n="Approvals" label="Approvals" onClick={() => go('Approvals')} />}
-      </div>
-      <div className="mt-6 flex rounded-full bg-gray-200 p-1">{['Recent activities', 'This week'].map(v => <button key={v} aria-pressed={v === view} onClick={() => setView(v)} className={`min-h-11 flex-1 rounded-full ${v === view ? 'bg-forest text-white' : 'text-gray-500'}`}>{v}</button>)}</div>
-      {view === 'This week' ? <div className="mt-4 flex h-40 items-end gap-2" aria-label="Deposits, last 7 days">{days.map((d, i) => <div key={d} className="flex h-full flex-1 flex-col justify-end text-center text-xs text-gray-500" title={hide ? undefined : money(week[i])}><div className={`rounded-t-md ${i === 6 ? 'bg-gold' : 'bg-emerald-700'}`} style={{ height: `${Math.max(week[i] / max * 85, 2)}%` }} />{new Date(d).toLocaleDateString('en-GH', { weekday: 'short' })}</div>)}</div>
-        : <><State s={t} empty="No transactions yet. New deposits will appear here." />
-          {t.rows.slice(0, 10).map(r => <div className="row" key={r.id}><span className="flex items-center gap-3"><Avatar name={r.customers?.full_name ?? 'Customer'} /><span>{r.customers?.full_name ?? 'Customer'}<small className="block text-gray-500 capitalize">{r.txn_type}, {r.status}</small></span></span><b>{money(r.amount)}</b></div>)}</>}
-    </div>
-  </div>
-}
-
 const fields: [string, string, string?][] = [['customer_code', 'Customer ID'], ['full_name', 'Full name'], ['date_of_birth', 'Date of birth', 'date'], ['gender', 'Gender'], ['id_type', 'ID type'], ['id_number', 'ID number'], ['phone', 'Phone', 'tel'], ['alt_phone', 'Alternative phone', 'tel'], ['residential_address', 'Residential address'], ['digital_address', 'Digital address'], ['occupation', 'Occupation'], ['employer', 'Employer or business'], ['next_of_kin', 'Next of kin'], ['next_of_kin_phone', 'Next of kin phone', 'tel'], ['status', 'Status']]
 const choices: Record<string, string[]> = { gender: ['Female', 'Male'], id_type: ['Ghana Card', 'Passport', 'Voter ID', "Driver's licence"], status: ['active', 'inactive'] }
 const sections: [string, string[]][] = [['Identity', ['customer_code', 'full_name', 'date_of_birth', 'gender', 'id_type', 'id_number']], ['Contact and address', ['phone', 'alt_phone', 'residential_address', 'digital_address']], ['Work and next of kin', ['occupation', 'employer', 'next_of_kin', 'next_of_kin_phone', 'status']]]
@@ -192,32 +153,44 @@ function Profile({ c, can, me }: { c: any; can: (p: string) => boolean; me: stri
   </>
 }
 
-function TellerHome({ go, me, signOut }: { go: (t: string, type?: string) => void; me: string; signOut: () => void }) {
+function StaffHome({ can, roles, go, me, signOut }: { can: (p: string) => boolean; roles: string[]; go: (t: string, type?: string) => void; me: string; signOut: () => void }) {
   const staff = useRows('staff_profiles', 'id,full_name'), s = useRows('teller_sessions', '*')
-  const t = useRows('financial_transactions', 'id,txn_type,amount,status,created_at,initiated_by,customers(full_name)')
+  const [period, setPeriod] = useState('All time'), [d, setD] = useState<any>(), [rows, setRows] = useState<any[]>(), [err, setErr] = useState('')
+  useEffect(() => {
+    const day = new Date().toISOString().slice(0, 10)
+    const since = period === 'Today' ? day : period === '7 days' ? new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10) : period === 'This month' ? day.slice(0, 8) + '01' : null
+    let q = db.from('financial_transactions').select('id,txn_type,amount,status,created_at,customers(full_name)').eq('initiated_by', me)
+    if (since) q = q.gte('created_at', since)
+    let live = true
+    setD(undefined); setRows(undefined)
+    Promise.all([db.rpc('my_summary', { p_since: since }), q.order('created_at', { ascending: false }).limit(20)]).then(([x, y]) => { if (!live) return; setD(x.data); setRows(y.data ?? []); setErr(x.error?.message ?? y.error?.message ?? '') })
+    return () => { live = false }
+  }, [period, me])
+  const cash = can('savings.deposit') || can('loans.repay')
   const name = staff.rows.find(r => r.id === me)?.full_name ?? 'Colleague'
   const open = s.rows.find(r => r.staff_id === me && !r.closed_at)
-  const today = new Date().toISOString().slice(0, 10)
-  const mine = t.rows.filter(r => r.initiated_by === me && r.created_at.startsWith(today))
-  const total = (k: string) => t.loading ? '…' : t.error ? '—' : money(mine.filter(r => r.txn_type === k && r.status === 'posted').reduce((a, r) => a + Math.round(r.amount * 100), 0) / 100)
-  const waiting = mine.filter(r => r.status === 'pending').length
-  const time = (d: string) => new Date(d).toLocaleTimeString('en-GH', { hour: 'numeric', minute: '2-digit' })
-  const actions: [string, string, () => void][] = [['Deposit', 'Deposit', () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', () => go('Transactions', 'withdrawal')], ['Customers', 'Find customer or repay loan', () => go('Customers')]]
+  const m = (v: unknown) => d ? money(Number(v)) : err ? '—' : '…'
+  const time = (d: string) => new Date(d).toLocaleString('en-GH', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+  const actions = ([['Deposit', 'Deposit', can('savings.deposit'), () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', can('savings.withdraw'), () => go('Transactions', 'withdrawal')], ['Customers', can('loans.repay') ? 'My customers and loan repayments' : 'Customers', can('customers.view') || can('customers.view_assigned') || can('customers.register'), () => go('Customers')]] as [string, string, boolean, () => void][]).filter(x => x[2])
   return <div>
     <header className="flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-4 text-white md:rounded-t-2xl"><Avatar name={name} />
-      <p className="flex-1 leading-tight"><b className="block">{name}</b><small className="text-emerald-100">Teller</small></p>
+      <p className="flex-1 leading-tight"><b className="block">{name}</b><small className="text-emerald-100 capitalize">{roles.join(', ').replaceAll('_', ' ')}</small></p>
+      {can('transactions.approve') && <button className="p-2 text-gold" aria-label="Approvals" onClick={() => go('Approvals')}><Icon n="Bell" /></button>}
       <button className="p-2 text-gold" aria-label="Sign out" onClick={signOut}><Icon n="Out" /></button></header>
     <div className="space-y-4 p-4">
-      <section className={`rounded-2xl border-2 p-4 ${open ? 'border-forest bg-mint' : 'border-gold bg-amber-50'}`}>
+      {cash && <section className={`rounded-2xl border-2 p-4 ${open ? 'border-forest bg-mint' : 'border-gold bg-amber-50'}`}>
         <h2 className="text-lg font-bold text-forest">{s.loading ? 'Checking your cash session…' : s.error ? 'Could not check your cash session' : open ? 'Cash session open' : 'Cash session not open'}</h2>
         {!s.loading && !s.error && <><p className="mt-1 text-sm">{open ? `Since ${time(open.opened_at)} with ${money(open.opening_cash)}.` : 'Open it before you take or pay out cash, so the money is counted.'}</p>
           <button className="btn mt-3 w-full" onClick={() => go('Teller')}>{open ? 'Count cash and close' : 'Open cash session'}</button></>}
-      </section>
-      <div className="grid grid-cols-2 gap-3">{actions.map(([icon, label, act], i) => <button key={label} onClick={act} className={`flex min-h-24 items-center justify-center gap-3 rounded-2xl p-3 font-bold ${i === 2 ? 'col-span-2 !min-h-14 border border-forest bg-white text-forest' : 'flex-col bg-forest text-white'}`}><span className={i === 2 ? '' : 'text-gold'}><Icon n={icon} /></span>{label}</button>)}</div>
-      <section className="card"><h2 className="font-bold text-forest">Your work today</h2>
-        {[['Deposits', total('deposit')], ['Withdrawals paid', total('withdrawal')], ['Waiting for approval', t.loading ? '…' : String(waiting)]].map(([k, v]) => <div className="row last:border-0" key={k}><span className="text-gray-600">{k}</span><b className="tabular-nums">{v}</b></div>)}</section>
-      <section className="card"><h2 className="font-bold text-forest">Your transactions today</h2><State s={{ ...t, rows: mine }} empty="Nothing recorded yet today." />
-        {mine.slice(0, 10).map(r => <div className="row last:border-0" key={r.id}><span>{r.customers?.full_name ?? 'Customer'}<small className="block text-gray-500 capitalize">{r.txn_type}, {r.status}, {time(r.created_at)}</small></span><b>{money(r.amount)}</b></div>)}</section>
+      </section>}
+      <div className="grid grid-cols-2 gap-3">{actions.map(([icon, label, , act]) => <button key={label} onClick={act} className={`flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl p-3 font-bold ${icon === 'Customers' ? 'col-span-2 !min-h-14 border border-forest bg-white text-forest' : 'bg-forest text-white'}`}><span className={icon === 'Customers' ? '' : 'text-gold'}><Icon n={icon} /></span>{label}</button>)}</div>
+      <section className="grid grid-cols-2 gap-2"><div className="card !p-3"><p className="text-xs text-gray-500">My customers</p><b className="text-lg text-forest">{d ? d.customers : '…'}</b></div><div className="card !p-3"><p className="text-xs text-gray-500">Their savings</p><b className="text-lg text-forest tabular-nums">{m(d?.savings)}</b></div></section>
+      <div className="flex rounded-full bg-gray-200 p-1 text-sm">{['Today', '7 days', 'This month', 'All time'].map(v => <button key={v} aria-pressed={v === period} onClick={() => setPeriod(v)} className={`min-h-11 flex-1 rounded-full ${v === period ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{v}</button>)}</div>
+      {err && <p role="alert" className="text-red-700">{err}</p>}
+      <section className="card"><h2 className="font-bold text-forest">My work, {period.toLowerCase()}</h2>
+        {[['Deposits', m(d?.deposits)], ['Withdrawals', m(d?.withdrawals)], ['Loan repayments', m(d?.repayments)], ['Waiting for approval now', d ? String(d.pending) : '…']].map(([k, v]) => <div className="row last:border-0" key={k}><span className="text-gray-600">{k}</span><b className="tabular-nums">{v}</b></div>)}</section>
+      <section className="card"><h2 className="font-bold text-forest">My latest transactions</h2><State s={{ rows: rows ?? [], loading: !rows }} empty="Nothing recorded in this period." />
+        {rows?.map(r => <div className="row last:border-0" key={r.id}><span>{r.customers?.full_name ?? 'Customer'}<small className="block text-gray-500 capitalize">{r.txn_type}, {r.status}, {time(r.created_at)}</small></span><b>{money(r.amount)}</b></div>)}</section>
     </div>
   </div>
 }
@@ -427,6 +400,12 @@ function Staff() {
   const staff = useRows('staff_profiles', '*', n), roles = useRows('roles'), links = useRows('staff_roles', '*', n), areas = useRows('collection_areas', '*')
   const [open, setOpen] = useState<string>()
   const posts = useRows('staff_area_assignments', '*', n), tx = useRows('financial_transactions', '*,customers(full_name)')
+  const customers = useRows('customers', 'id,full_name,phone'), owned = useRows('customer_assignments', '*', n)
+  const move = async (customer: string, to?: string) => {
+    let { error } = await db.from('customer_assignments').delete().eq('customer_id', customer)
+    if (!error && to) error = (await db.from('customer_assignments').insert({ customer_id: customer, staff_id: to })).error
+    setMsg(error?.message ?? (to ? 'Customer assigned' : 'Customer removed')); setN(x => x + 1)
+  }
   const rolesOf = (id: string) => links.rows.filter(l => l.staff_id === id).map(l => roles.rows.find(r => r.key === l.role_key)?.name ?? l.role_key).join(', ') || 'No roles'
   const toggle = async (staff_id: string, role_key: string, on: boolean) => {
     const r = on ? await db.from('staff_roles').insert({ staff_id, role_key }).select() : await db.from('staff_roles').delete().match({ staff_id, role_key }).select()
@@ -443,6 +422,11 @@ function Staff() {
       <section className="card">{facts.map(([k, v]) => <div className="row last:border-0" key={k}><span className="text-gray-500">{k}</span><span className="break-all text-right">{v}</span></div>)}</section>
       <section className="card"><h3 className="font-bold text-forest">Roles</h3>
         {roles.rows.map(r => <label key={r.key} className="flex min-h-11 items-center gap-3"><input type="checkbox" className="!w-auto" checked={links.rows.some(l => l.staff_id === p.id && l.role_key === r.key)} onChange={e => { if (confirm(`${e.target.checked ? 'Give' : 'Remove'} the ${r.name} role ${e.target.checked ? 'to' : 'from'} ${p.full_name}?`)) toggle(p.id, r.key, e.target.checked) }} />{r.name}</label>)}</section>
+      <section className="card"><h3 className="font-bold text-forest">Their customers</h3>
+        <select aria-label="Add a customer" value="" onChange={e => { const id = e.target.value, c = customers.rows.find(x => x.id === id), from = owned.rows.find(a => a.customer_id === id); if (id && confirm(`Assign ${c.full_name} to ${p.full_name}?${from ? ` This removes them from ${staff.rows.find(x => x.id === from.staff_id)?.full_name ?? 'another staff member'}.` : ''}`)) move(id, p.id) }}>
+          <option value="">Add a customer…</option>{customers.rows.filter(c => !owned.rows.some(a => a.customer_id === c.id && a.staff_id === p.id)).map(c => <option key={c.id} value={c.id}>{c.full_name} ({c.phone})</option>)}</select>
+        <State s={{ ...owned, rows: owned.rows.filter(a => a.staff_id === p.id) }} empty="No customers assigned." />
+        {owned.rows.filter(a => a.staff_id === p.id).map(a => <div className="row last:border-0" key={a.customer_id}><span>{customers.rows.find(c => c.id === a.customer_id)?.full_name ?? 'Customer'}</span><button className="py-2 text-red-700 underline" onClick={() => { if (confirm('Remove this customer from this staff member?')) move(a.customer_id) }}>Remove</button></div>)}</section>
       <section className="card"><h3 className="font-bold text-forest">Recent transactions</h3><State s={{ ...tx, rows: done }} empty="No transactions recorded yet." />
         {done.slice(0, 10).map(r => <div className="row last:border-0" key={r.id}><span>{r.customers?.full_name ?? 'Customer'}<small className="block text-gray-500 capitalize">{r.txn_type}, {r.status}, {new Date(r.created_at).toLocaleDateString('en-GH', { dateStyle: 'medium' })}</small></span><b>{money(r.amount)}</b></div>)}</section>
       <button className="w-full py-3 font-semibold text-red-700" onClick={async () => { if (!confirm(`${p.is_active ? 'Deactivate' : 'Activate'} ${p.full_name}?`)) return; const r = await db.from('staff_profiles').update({ is_active: !p.is_active }).eq('id', p.id).select('id'); setMsg(r.error?.message ?? (r.data?.length ? 'Staff updated' : 'You are not allowed to change this account')); setN(n + 1) }}>{p.is_active ? 'Deactivate account' : 'Activate account'}</button>
@@ -656,8 +640,7 @@ function App() {
       <span className="hidden md:block">{out}</span></nav>
     <main className="mx-auto w-full max-w-2xl pb-28 md:p-4">
       {tab === 'Home' && (can('reports.generate') || access.roles.includes('super_admin')) ? <Dashboard can={can} me={user} signOut={() => db.auth.signOut()} go={x => setTab(x)} />
-        : tab === 'Home' && access.roles.includes('teller') ? <TellerHome me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
-        : tab === 'Home' ? <Home can={can} me={user} last={last} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
+        : tab === 'Home' ? <StaffHome can={can} roles={access.roles} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : <div className="p-4">{['Profile', 'Teller', 'Field', 'Accounting', 'Staff'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
           {tab === 'Customers' && <Customers can={can} me={user} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <Approvals me={user} />}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
     </main>
