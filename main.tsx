@@ -18,7 +18,7 @@ async function store<T>(name: 'kv' | 'queue', mode: IDBTransactionMode, run: (s:
   const tx = (await idb).transaction(name, mode), req = run(tx.objectStore(name))
   return new Promise((ok, no) => { tx.oncomplete = () => ok(req.result as T); tx.onerror = tx.onabort = () => no(tx.error) })
 }
-type Item = { id: string; staff: string; customer: string; name: string; code: string; account: string; accountNo: string; amount: number; time: string; status: 'waiting' | 'sent' | 'review'; error?: string }
+type Item = { id: string; staff: string; customer: string; name: string; code: string; account: string; accountNo: string; amount: number; time: string; status: 'waiting' | 'sent' | 'review'; error?: string; loan?: string }
 const queued = async (staff: string) => (await store<Item[]>('queue', 'readonly', q => q.getAll())).filter(i => i.staff === staff).sort((a, b) => b.time.localeCompare(a.time))
 const put = async (i: Item) => { await store('queue', 'readwrite', q => q.put(i)); dispatchEvent(new Event('queue')) }
 const device = () => { let d = localStorage.getItem('device'); if (!d) localStorage.setItem('device', d = crypto.randomUUID()); return d }
@@ -31,17 +31,20 @@ async function syncNow(staff: string, retry = false) {
     if (data.session?.user.id !== staff) return
     for (const i of (await queued(staff)).reverse()) {
       if (i.status === 'sent' || (i.status === 'review' && !retry)) continue
-      const { data: r, error } = await db.rpc('sync_offline', { p_id: i.id, p_kind: 'deposit', p_target: i.customer, p_amount: i.amount, p_device_time: i.time, p_account: i.account, p_device: device() })
-      if (error && !error.code) break // no connection: keep waiting
-      await put({ ...i, status: !error && r.status === 'synced' ? 'sent' : 'review', error: error?.message ?? r.error ?? undefined })
+      const { data: r, error } = await db.rpc('sync_offline', { p_id: i.id, p_kind: i.loan ? 'repayment' : 'deposit', p_target: i.loan ?? i.customer, p_amount: i.amount, p_device_time: i.time, p_account: i.loan ? null : i.account, p_device: device() })
+      if (error && !error.code) return // no connection: keep waiting
+      await put({ ...i, status: !error && r.status === 'synced' ? 'sent' : 'review', error: error?.message ?? (r.resolved_at ? 'Sorted by the office: ' + r.resolution : r.error ?? undefined) })
     }
+    localStorage.setItem('synced:' + staff, new Date().toISOString()); dispatchEvent(new Event('queue'))
   } finally { syncing = false }
 }
 async function saveCopy(staff: string) {
-  const [c, a] = await Promise.all([
+  const [c, a, l, sc] = await Promise.all([
     fetchAll(() => db.from('customers').select('id,full_name,phone,customer_code').eq('approval', 'approved').order('full_name').order('id')),
-    fetchAll(() => db.from('account_balances').select('account_id,account_number,customer_id,balance').order('account_id'))])
-  if (!c.error && !a.error) await store('kv', 'readwrite', k => k.put({ at: new Date().toISOString(), customers: c.data, accounts: a.data }, staff))
+    fetchAll(() => db.from('account_balances').select('account_id,account_number,customer_id,balance').order('account_id')),
+    fetchAll(() => db.from('loans').select('id,loan_no,customer_id').eq('status', 'disbursed').order('id')),
+    fetchAll(() => db.from('loan_schedule').select('*').order('loan_id').order('n'))])
+  if (!c.error && !a.error && !l.error && !sc.error) await store('kv', 'readwrite', k => k.put({ at: new Date().toISOString(), customers: c.data, accounts: a.data, loans: l.data.map((x: any) => ({ ...x, owing: owing(sc.data, x.id) })) }, staff))
 }
 function useQueue(staff: string) {
   const [items, set] = useState<Item[]>([])
@@ -647,6 +650,23 @@ function Transactions({ can, start, only, onDone, account }: { can: (p: string) 
   </div>
 }
 
+function OfflineReview({ me, isSuper }: { me: string; isSuper: boolean }) {
+  const [n, setN] = useState(0), [msg, setMsg] = useState('')
+  const o = useRows('offline_submissions', '*', n), customers = useRows('customers', 'id,full_name'), loans = useRows('loans', 'id,loan_no,customers(full_name)'), staff = useRows('staff_profiles', 'id,full_name')
+  const waiting = o.rows.filter(r => r.status === 'failed' && !r.resolved_at)
+  const what = (r: any) => { if (r.kind !== 'repayment') return `${r.kind} for ${customers.rows.find(c => c.id === r.target_id)?.full_name ?? 'a customer'}`
+    const l = loans.rows.find(x => x.id === r.target_id); return `loan repayment for ${l?.customers?.full_name ?? 'a customer'}${l ? ` (${loanNo(l.loan_no)})` : ''}` }
+  const solve = async (id: string) => { const note = prompt('What was done with the money? For example: returned to customer, or recorded again as a deposit.'); if (note === null) return
+    const { error } = await db.rpc('resolve_offline', { p_id: id, p_note: note }); setMsg(error?.message ?? 'Marked as sorted'); setN(n + 1) }
+  return <section className="card"><h2 className="font-bold text-forest">Rejected offline collections</h2><p role="status" className="text-forest">{msg}</p>
+    <State s={{ ...o, rows: waiting }} empty="No rejected collections." />
+    {waiting.map(r => <div className="border-b border-gray-100 py-3 last:border-0" key={r.id}><p className="flex justify-between gap-3"><span>{what(r)}</span><b>{money(r.amount)}</b></p>
+      <small className="block text-gray-500">Collected by {staff.rows.find(p => p.id === r.staff_id)?.full_name ?? 'staff'}, {new Date(r.device_time).toLocaleString('en-GH', { dateStyle: 'medium', timeStyle: 'short' })}</small>
+      <small className="block text-red-700">Why it was rejected: {r.error}</small>
+      {r.staff_id === me && !isSuper ? <small className="block">Someone else must review this</small> : <button className="btn mt-2 w-full" onClick={() => solve(r.id)}>Mark as sorted</button>}</div>)}
+  </section>
+}
+
 function CustomerApprovals({ me }: { me: string }) {
   const [n, setN] = useState(0), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
   const c = useRows('customers', '*', n), staff = useRows('staff_profiles', 'id,full_name')
@@ -745,30 +765,51 @@ function Staff() {
   </div>
 }
 
-function Collect({ me, name }: { me: string; name: string }) {
+function Collect({ me, name, savings, repay }: { me: string; name: string; savings: boolean; repay: boolean }) {
   const online = useOnline(), items = useQueue(me)
-  const [copy, setCopy] = useState<any>(), [who, setWho] = useState(''), [msg, setMsg] = useState(''), [shown, setShown] = useState<Item>()
-  useEffect(() => { const load = () => store<any>('kv', 'readonly', k => k.get(me)).then(setCopy); load(); if (navigator.onLine) syncNow(me).then(() => saveCopy(me)).then(load) }, [me, online])
+  const [copy, setCopy] = useState<any>(), [who, setWho] = useState(''), [msg, setMsg] = useState(''), [shown, setShown] = useState<Item>(), [picked, setKind] = useState('savings')
+  const kind = !savings ? 'loan' : !repay ? 'savings' : picked, isLoan = kind === 'loan'
+  const load = () => store<any>('kv', 'readonly', k => k.get(me)).then(setCopy)
+  const refresh = () => syncNow(me).then(() => saveCopy(me)).then(load).catch(() => {})
+  useEffect(() => { load(); if (navigator.onLine) refresh() }, [me, online])
   const label = { waiting: 'Saved on this phone, not sent', sent: 'Sent to the office', review: 'Needs attention' }
   if (shown) { const i = items.find(x => x.id === shown.id) ?? shown
-    return <Receipt c={{ full_name: i.name, customer_code: i.code }} r={{ reference: 'OFF-' + i.id.slice(0, 8).toUpperCase(), account: i.accountNo, label: 'deposit', created_at: i.time, status: label[i.status], amount: i.amount }} by={name} onClose={() => setShown(undefined)} /> }
+    return <Receipt c={{ full_name: i.name, customer_code: i.code }} r={{ reference: 'OFF-' + i.id.slice(0, 8).toUpperCase(), account: i.accountNo, label: i.loan ? 'loan repayment' : 'deposit', created_at: i.time, status: label[i.status], amount: i.amount }} by={name} onClose={() => setShown(undefined)} /> }
   const waiting = items.filter(i => i.status !== 'sent')
+  // what is still owed, less money already taken on this phone that the saved copy does not include
+  const left = (l: any) => Math.round((l.owing - items.filter(i => i.loan === l.id && (i.status !== 'sent' || i.time > copy.at)).reduce((sum, i) => sum + i.amount, 0)) * 100) / 100
+  const loans = (copy?.loans ?? []).filter((l: any) => left(l) > 0)
+  const people = !copy ? [] : isLoan ? copy.customers.filter((c: any) => loans.some((l: any) => l.customer_id === c.id)) : copy.customers
+  const today = new Date().toDateString(), mine = items.filter(i => new Date(i.time).toDateString() === today)
+  const total = (list: Item[]) => list.reduce((sum, i) => sum + Math.round(i.amount * 100), 0) / 100
+  const failed = items.filter(i => i.status === 'review').length, last = localStorage.getItem('synced:' + me)
   return <div className="space-y-3">
     <p className={`rounded-lg p-3 ${online ? 'bg-mint text-forest' : 'bg-amber-100 text-amber-900'}`}>{online ? 'Online.' : 'Offline. Collections are saved on this phone and sent when the connection returns.'} {waiting.length > 0 && `${waiting.length} not yet accepted by the office.`}</p>
     <form className="card space-y-3" onSubmit={async e => {
-      const form = e.currentTarget, v = values(e), c = copy.customers.find((x: any) => x.id === v.customer), a = copy.accounts.find((x: any) => x.account_id === v.account), amount = Math.round(+v.amount * 100) / 100
-      if (!(amount > 0) || !confirm(`Collect ${money(amount)} from ${c.full_name}?`)) return
-      const item: Item = { id: crypto.randomUUID(), staff: me, customer: c.id, name: c.full_name, code: c.customer_code, account: a.account_id, accountNo: a.account_number, amount, time: new Date().toISOString(), status: 'waiting' }
+      const form = e.currentTarget, v = values(e), c = copy.customers.find((x: any) => x.id === v.customer), a = copy.accounts.find((x: any) => x.account_id === v.account), l = loans.find((x: any) => x.id === v.loan), amount = Math.round(+v.amount * 100) / 100
+      if (l && amount > left(l)) return setMsg(`That is more than the ${money(left(l))} still owed.`)
+      if (!(amount > 0) || !confirm(`Collect ${money(amount)} ${l ? 'loan repayment ' : ''}from ${c.full_name}?`)) return
+      const item: Item = { id: crypto.randomUUID(), staff: me, customer: c.id, name: c.full_name, code: c.customer_code, account: l ? '' : a.account_id, accountNo: l ? loanNo(l.loan_no) : a.account_number, loan: l?.id, amount, time: new Date().toISOString(), status: 'waiting' }
       try { await put(item) } catch { return setMsg('This phone could not save the collection. Do not treat it as recorded.') }
-      form.reset(); setWho(''); setMsg(''); setShown(item); scrollTo(0, 0); syncNow(me) }}>
-      <h2 className="font-bold text-forest">Collect savings</h2>
+      form.reset(); setWho(''); setMsg(''); setShown(item); scrollTo(0, 0); refresh() }}>
+      <h2 className="font-bold text-forest">Collect money</h2>
+      {savings && repay && <div className="flex rounded-full bg-gray-100 p-1">{[['savings', 'Savings'], ['loan', 'Loan repayment']].map(([k, text]) => <button type="button" key={k} aria-pressed={k === kind} onClick={() => { setKind(k); setWho(''); setMsg('') }} className={`min-h-11 flex-1 rounded-full ${k === kind ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{text}</button>)}</div>}
       {!copy ? <p className="text-gray-500">No customers saved on this phone yet. Open this page once while online.</p> : <>
-        <label className="block text-sm font-medium text-gray-700">Customer<select name="customer" required value={who} onChange={e => setWho(e.target.value)}><option value="">Choose a customer</option>{copy.customers.map((c: any) => <option key={c.id} value={c.id}>{c.full_name} ({c.phone})</option>)}</select></label>
-        <label className="block text-sm font-medium text-gray-700">Savings account<select name="account" key={who} required disabled={!who}>{copy.accounts.filter((a: any) => a.customer_id === who).map((a: any) => <option key={a.account_id} value={a.account_id}>{a.account_number}: {money(a.balance)}</option>)}</select></label>
+        <label className="block text-sm font-medium text-gray-700">Customer<select name="customer" required value={who} onChange={e => setWho(e.target.value)}><option value="">Choose a customer</option>{people.map((c: any) => <option key={c.id} value={c.id}>{c.full_name} ({c.phone})</option>)}</select></label>
+        {isLoan ? <label className="block text-sm font-medium text-gray-700">Loan<select name="loan" key={who} required disabled={!who}>{loans.filter((l: any) => l.customer_id === who).map((l: any) => <option key={l.id} value={l.id}>{loanNo(l.loan_no)}: {money(left(l))} owed</option>)}</select></label>
+        : <label className="block text-sm font-medium text-gray-700">Savings account<select name="account" key={who} required disabled={!who}>{copy.accounts.filter((a: any) => a.customer_id === who).map((a: any) => <option key={a.account_id} value={a.account_id}>{a.account_number}: {money(a.balance)}</option>)}</select></label>}
         <label className="block text-sm font-medium text-gray-700">Amount (GH₵)<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="0.00" className="text-2xl font-bold" required /></label>
         <button className="btn w-full">Save collection</button>
-        <small className="block text-gray-500">Balances as of {new Date(copy.at).toLocaleString('en-GH', { dateStyle: 'medium', timeStyle: 'short' })}.</small></>}
+        <small className="block text-gray-500">{isLoan && !loans.length ? 'No active loans saved on this phone. ' : ''}Balances as of {new Date(copy.at).toLocaleString('en-GH', { dateStyle: 'medium', timeStyle: 'short' })}.</small></>}
       {msg && <p role="alert" className="text-red-700">{msg}</p>}</form>
+    <section className="card"><h2 className="font-bold text-forest">Collected today on this phone</h2>
+      {([['Savings', mine.filter(i => !i.loan)], ['Loan repayments', mine.filter(i => i.loan)]] as [string, Item[]][]).map(([label, list]) => <div className="row" key={label}><span className="text-gray-600">{label} ({list.length})</span><b>{money(total(list))}</b></div>)}
+      <div className="row"><b>Total cash</b><b className="text-lg text-forest">{money(total(mine))}</b></div>
+      <div className="row last:border-0"><span className="text-gray-600">Of which not accepted yet</span><b>{money(total(mine.filter(i => i.status !== 'sent')))}</b></div></section>
+    <section className="card"><h2 className="font-bold text-forest">Sync status</h2>
+      <div className="row"><span className="text-gray-600">Last sync</span><b>{last ? new Date(last).toLocaleString('en-GH', { dateStyle: 'medium', timeStyle: 'short' }) : 'Not yet'}</b></div>
+      <div className="row"><span className="text-gray-600">Waiting to send</span><b>{items.filter(i => i.status === 'waiting').length}</b></div>
+      <div className="row last:border-0"><span className="text-gray-600">Needs attention</span><b className={failed ? 'text-red-700' : ''}>{failed}</b></div></section>
     <section className="card"><h2 className="font-bold text-forest">Collections from this phone</h2>
       {waiting.length > 0 && <button className="btn my-2 w-full" disabled={!online} onClick={() => syncNow(me, true)}>Sync now</button>}
       {!items.length && <p className="py-2 text-gray-500">None yet.</p>}
@@ -1008,7 +1049,7 @@ function More({ can, go }: { can: (p: string) => boolean; go: (t: string) => voi
     ['My account', [['Profile', 'Customers', 'My profile and password', true]]],
     ['Operations', [['Transactions', 'Transactions', 'Transactions and receipts', ['savings.deposit', 'savings.withdraw', 'savings.view', 'transactions.view'].some(can)], ['Teller', 'Teller', 'Cash sessions', can('savings.deposit') || can('savings.withdraw') || can('loans.repay') || can('sessions.open')], ['Field', 'Field', 'Areas and field collections', can('savings.deposit') || can('workers.assign') || can('areas.manage')]]],
     ['Finance', [['Accounting', 'Accounting', 'Accounting and reports', can('accounting.manage') || can('expenses.manage') || can('reports.generate')]]],
-    ['Administration', [['Staff', 'Staff', 'Staff management', can('staff.manage')], ['Activity', 'Eye', 'Activity log', can('audit.view')], ['Offline', 'Deposit', 'Offline collections', can('savings.deposit')], ['Settings', 'More', 'Settings: loan types and fees', can('settings.manage')]]]]
+    ['Administration', [['Staff', 'Staff', 'Staff management', can('staff.manage')], ['Activity', 'Eye', 'Activity log', can('audit.view')], ['Offline', 'Deposit', 'Offline collections', can('savings.deposit') || can('loans.repay')], ['Settings', 'More', 'Settings: loan types and fees', can('settings.manage')]]]]
   return <div className="space-y-4">{groups.map(([title, items]) => items.some(i => i[3]) && <section key={title}><h2 className="mb-1 px-1 text-sm font-semibold text-gray-500">{title}</h2>
     <div className="card !py-1">{items.filter(i => i[3]).map(([tab, icon, label]) => <button key={tab} className="row w-full !justify-start text-left last:border-0" onClick={() => go(tab)}><span className="rounded-xl bg-mint p-2 text-forest"><Icon n={icon} /></span><span className="flex-1 font-semibold">{label}</span><span aria-hidden="true" className="text-gray-400">›</span></button>)}</div></section>)}
     <button className="w-full py-3 font-semibold text-red-700" onClick={() => db.auth.signOut()}>Sign out</button></div>
@@ -1016,19 +1057,19 @@ function More({ can, go }: { can: (p: string) => boolean; go: (t: string) => voi
 
 function App() {
   const [user, setUser] = useState<string | null>(), [access, setAccess] = useState<Access>(), [tab, setTab] = useState('Home'), [err, setErr] = useState(''), [start, setStart] = useState<string>(), [last, setLast] = useState<string>()
-  const online = useOnline(), [saved, setSaved] = useState<{ id: string; name: string; deposit: boolean } | null>()
+  const online = useOnline(), [saved, setSaved] = useState<{ id: string; name: string; deposit: boolean; repay?: boolean } | null>()
   useEffect(() => { store<any>('kv', 'readonly', k => k.get('me')).then(x => setSaved(x ?? null), () => setSaved(null)) }, [])
   useEffect(() => { const { data } = db.auth.onAuthStateChange((event, s) => { setUser(s?.user.id ?? null); setLast(s?.user.last_sign_in_at)
     if (event === 'SIGNED_OUT') { setSaved(null); store('kv', 'readwrite', k => k.clear()) } }); return () => data.subscription.unsubscribe() }, [])
   useEffect(() => { if (online && !user) db.auth.getSession().then(r => { if (r.data.session) setUser(r.data.session.user.id) }) }, [online])
-  useEffect(() => { if (!user || !access || !online || !access.permissions.includes('savings.deposit')) return
-    db.from('staff_profiles').select('full_name').eq('id', user).single().then(r => { const x = { id: user, name: r.data?.full_name ?? 'Staff', deposit: true }; store('kv', 'readwrite', k => k.put(x, 'me')); setSaved(x) })
+  useEffect(() => { if (!user || !access || !online || !['savings.deposit', 'loans.repay'].some(p => access.permissions.includes(p))) return
+    db.from('staff_profiles').select('full_name').eq('id', user).single().then(r => { const x = { id: user, name: r.data?.full_name ?? 'Staff', deposit: access.permissions.includes('savings.deposit'), repay: access.permissions.includes('loans.repay') }; store('kv', 'readwrite', k => k.put(x, 'me')); setSaved(x) })
     syncNow(user).then(() => saveCopy(user)) }, [user, access, online])
   useEffect(() => { setAccess(undefined); setTab('Home') }, [user])
   useEffect(() => { if (user && !access && online) db.rpc('my_access').then(r => { setErr(r.error?.message ?? ''); setAccess(r.data ?? undefined) }) }, [user, online])
   // without internet, a signed-in collector goes straight to the collection screen
-  if (!online && saved?.deposit && (!user || user === saved.id) && localStorage.getItem('sb-gmbvqyqdhxihudymtzxp-auth-token'))
-    return <div className="min-h-screen bg-stone-50"><header className="bg-forest px-4 py-4 text-white"><b className="text-lg">Samcious Susu</b><p className="text-sm text-emerald-100">{saved.name}</p></header><main className="mx-auto max-w-2xl p-4"><Collect me={saved.id} name={saved.name} /></main></div>
+  if (!online && saved && (saved.deposit || saved.repay) && (!user || user === saved.id) && localStorage.getItem('sb-gmbvqyqdhxihudymtzxp-auth-token'))
+    return <div className="min-h-screen bg-stone-50"><header className="bg-forest px-4 py-4 text-white"><b className="text-lg">Samcious Susu</b><p className="text-sm text-emerald-100">{saved.name}</p></header><main className="mx-auto max-w-2xl p-4"><Collect me={saved.id} name={saved.name} savings={saved.deposit} repay={!!saved.repay} /></main></div>
   if (user === undefined) return <p className="p-6">Loading…</p>
   if (!user) return <Login />
   const out = <button className="px-3 py-2 underline" onClick={() => db.auth.signOut()}>Sign out</button>
@@ -1050,7 +1091,7 @@ function App() {
       {tab === 'Home' && (can('reports.generate') || access.roles.includes('super_admin')) ? <Dashboard can={can} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : tab === 'Home' ? <StaffHome can={can} roles={access.roles} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : <div className="p-4">{['Transactions', 'Profile', 'Teller', 'Field', 'Accounting', 'Staff', 'Activity', 'Settings', 'Offline'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
-          {tab === 'Customers' && <Customers can={can} me={user} start={start} />}{tab === 'Loans' && <LoansPage can={can} me={user} />}{tab === 'Savings' && <SavingsPage can={can} me={user} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <div className="space-y-4">{can('customers.approve') && <CustomerApprovals me={user} />}{can('transactions.approve') && <section><h2 className="font-bold text-forest">Transactions</h2><Approvals me={user} /></section>}</div>}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} can={can} />}{tab === 'Activity' && <Activity />}{tab === 'Offline' && <Collect me={user} name={saved?.name ?? 'Staff'} />}{tab === 'Settings' && <Settings isSuper={access.roles.includes('super_admin')} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
+          {tab === 'Customers' && <Customers can={can} me={user} start={start} />}{tab === 'Loans' && <LoansPage can={can} me={user} />}{tab === 'Savings' && <SavingsPage can={can} me={user} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <div className="space-y-4">{can('customers.approve') && <CustomerApprovals me={user} />}{can('transactions.approve') && <section><h2 className="font-bold text-forest">Transactions</h2><Approvals me={user} /></section>}{can('transactions.approve') && <OfflineReview me={user} isSuper={access.roles.includes('super_admin')} />}</div>}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} can={can} />}{tab === 'Activity' && <Activity />}{tab === 'Offline' && <Collect me={user} name={saved?.name ?? 'Staff'} savings={can('savings.deposit')} repay={can('loans.repay')} />}{tab === 'Settings' && <Settings isSuper={access.roles.includes('super_admin')} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
     </main>
   </div>
 }
