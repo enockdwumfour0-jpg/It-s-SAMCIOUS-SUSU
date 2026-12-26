@@ -84,43 +84,102 @@ function Home({ can, go, me, last, signOut }: { can: (p: string) => boolean; go:
   </div>
 }
 
-const fields: [string, string, string?][] = [['full_name', 'Full name'], ['phone', 'Phone', 'tel'], ['alt_phone', 'Alternative phone', 'tel'], ['date_of_birth', 'Date of birth', 'date'], ['gender', 'Gender'], ['residential_address', 'Residential address'], ['digital_address', 'Digital address'], ['occupation', 'Occupation'], ['employer', 'Employer or business'], ['next_of_kin', 'Next of kin'], ['next_of_kin_phone', 'Next of kin phone', 'tel'], ['id_type', 'ID type'], ['id_number', 'ID number'], ['status', 'Status']]
+const fields: [string, string, string?][] = [['customer_code', 'Customer ID'], ['full_name', 'Full name'], ['date_of_birth', 'Date of birth', 'date'], ['gender', 'Gender'], ['id_type', 'ID type'], ['id_number', 'ID number'], ['phone', 'Phone', 'tel'], ['alt_phone', 'Alternative phone', 'tel'], ['residential_address', 'Residential address'], ['digital_address', 'Digital address'], ['occupation', 'Occupation'], ['employer', 'Employer or business'], ['next_of_kin', 'Next of kin'], ['next_of_kin_phone', 'Next of kin phone', 'tel'], ['status', 'Status']]
 const choices: Record<string, string[]> = { gender: ['Female', 'Male'], id_type: ['Ghana Card', 'Passport', 'Voter ID', "Driver's licence"], status: ['active', 'inactive'] }
-const custNo = (n: number) => 'SS-' + String(n).padStart(5, '0')
+const sections: [string, string[]][] = [['Identity', ['customer_code', 'full_name', 'date_of_birth', 'gender', 'id_type', 'id_number']], ['Contact and address', ['phone', 'alt_phone', 'residential_address', 'digital_address']], ['Work and next of kin', ['occupation', 'employer', 'next_of_kin', 'next_of_kin_phone', 'status']]]
+const required = ['full_name', 'phone', 'residential_address', 'digital_address', 'id_type', 'id_number']
+const phoneRule = { pattern: '0[0-9]{9}', maxLength: 10, inputMode: 'numeric' as const, placeholder: '0241234567', title: '10 digits starting with 0' }
+const rules: Record<string, Record<string, any>> = {
+  customer_code: { pattern: '[A-Za-z0-9\\-]{3,20}', placeholder: 'Leave blank to generate', title: '3 to 20 letters, numbers or hyphens' },
+  phone: phoneRule, alt_phone: phoneRule, next_of_kin_phone: phoneRule,
+  residential_address: { minLength: 5, placeholder: 'House number, street, town' },
+  digital_address: { pattern: '[A-Z][A-Z0-9]-[0-9]{3,5}-[0-9]{4}', placeholder: 'GA-183-8164', title: 'GhanaPost format, such as GA-183-8164' } }
+const cardRule = { pattern: 'GHA-[0-9]{9}-[0-9]', maxLength: 15, placeholder: 'GHA-123456789-0', title: 'Ghana Card format: GHA-123456789-0' }
+const cardFormat = (x: string) => { const d = x.replace(/\D/g, '').slice(0, 10); return d ? 'GHA-' + d.slice(0, 9) + (d.length > 9 ? '-' + d.slice(9) : '') : '' }
 
 function CustomerForm({ initial, onSaved, onCancel }: { initial?: any; onSaved: () => void; onCancel: () => void }) {
-  const [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
-  return <form className="card space-y-3" onSubmit={async e => {
-    const v = Object.fromEntries(Object.entries(values(e)).map(([k, x]) => [k, x.trim() || null]))
-    setBusy(true)
+  const [msg, setMsg] = useState(''), [busy, setBusy] = useState(false), [idType, setIdType] = useState<string>(initial?.id_type ?? 'Ghana Card')
+  const info = Object.fromEntries(fields.map(f => [f[0], f]))
+  return <form className="space-y-3" onSubmit={async e => {
+    const v: Record<string, string | null> = Object.fromEntries(Object.entries(values(e)).map(([k, x]) => [k, x.trim() || null]))
+    if (initial) delete v.customer_code
+    setBusy(true); setMsg('')
     const r = initial ? await db.from('customers').update(v).eq('id', initial.id).select('id') : await db.from('customers').insert(v).select('id')
     setBusy(false)
-    if (r.error) setMsg(r.error.code === '23505' ? 'A customer with this ID number is already registered.' : r.error.message)
+    if (r.error) setMsg(r.error.code !== '23505' ? r.error.message : r.error.message.includes('code') ? 'That customer ID is already in use.' : 'A customer with this ID number is already registered.')
     else if (!r.data?.length) setMsg('You are not allowed to change this customer.')
     else onSaved() }}>
-    {fields.filter(f => initial || f[0] !== 'status').map(([k, label, type]) => <label key={k} className="block text-sm text-gray-600">{label}
-      {choices[k] ? <select name={k} defaultValue={initial?.[k] ?? (k === 'status' ? 'active' : '')}>{k !== 'status' && <option value="">Choose</option>}{choices[k].map(o => <option key={o}>{o}</option>)}</select>
-        : <input name={k} type={type ?? 'text'} defaultValue={initial?.[k] ?? ''} required={k === 'full_name' || k === 'phone'} pattern={k === 'phone' ? '0[0-9]{9}' : undefined} title={k === 'phone' ? '10 digits starting with 0' : undefined} />}</label>)}
+    <p className="text-sm text-gray-500">Fields marked <span className="text-red-700">*</span> are required.</p>
+    {sections.map(([title, keys]) => <fieldset key={title} className="card space-y-3"><legend className="sr-only">{title}</legend>
+      <h3 className="border-b-2 border-gold pb-2 font-bold text-forest">{title}</h3>
+      {keys.filter(k => initial || k !== 'status').map(k => { const [, label, type] = info[k], req = required.includes(k), card = k === 'id_number' && idType === 'Ghana Card'
+        return <label key={k} className="block text-sm font-medium text-gray-700">{label}{req && <span className="text-red-700"> *</span>}
+          {choices[k] ? <select name={k} required={req} defaultValue={initial?.[k] ?? (k === 'status' ? 'active' : k === 'id_type' ? 'Ghana Card' : '')} onChange={k === 'id_type' ? e => setIdType(e.target.value) : undefined}>{k === 'gender' && <option value="">Choose</option>}{choices[k].map(o => <option key={o}>{o}</option>)}</select>
+            : <input name={k} type={type ?? 'text'} required={req} defaultValue={initial?.[k] ?? ''} disabled={!!initial && k === 'customer_code'} {...(card ? cardRule : rules[k])}
+              onInput={e => { const i = e.currentTarget; if (card) i.value = cardFormat(i.value); else if (k === 'digital_address' || k === 'customer_code') i.value = i.value.toUpperCase() }} />}</label> })}
+    </fieldset>)}
     <p role="alert" className="text-red-700">{msg}</p>
     <button className="btn w-full" disabled={busy}>{busy ? 'Saving…' : initial ? 'Save changes' : 'Register customer'}</button>
     <button type="button" className="w-full py-2 text-forest underline" onClick={onCancel}>Cancel</button>
   </form>
 }
 
-function Profile({ c }: { c: any }) {
-  const a = useRows('account_balances', '*'), t = useRows('financial_transactions', '*')
-  const accounts = a.rows.filter(r => r.customer_id === c.id), history = t.rows.filter(r => r.customer_id === c.id)
+function Loans({ c, can, me, loans, schedule, reload, n }: { c: any; can: (p: string) => boolean; me: string; loans: any[]; schedule: any[]; reload: () => void; n: number }) {
+  const products = useRows('loan_products', '*', n)
+  const [msg, setMsg] = useState(''), [busy, setBusy] = useState(false), [key, setKey] = useState(() => crypto.randomUUID())
+  const run = async (job: () => PromiseLike<{ error: { message: string } | null }>, ok: string) => { setBusy(true); const { error } = await job(); setBusy(false); setMsg(error?.message ?? ok); if (!error) { setKey(crypto.randomUUID()); reload() } return !error }
+  const active = products.rows.filter(p => p.is_active)
+  return <div className="space-y-3">
+    <p role="status" className="text-forest">{msg}</p>
+    {loans.map(l => { const owed = owing(schedule, l.id), next = schedule.filter(r => r.loan_id === l.id && +r.paid < +r.principal + +r.interest).sort((x, y) => x.n - y.n)[0]
+      return <div className="card space-y-2" key={l.id}>
+        <p className="flex justify-between"><b>{money(l.approved ?? l.requested)}</b><span className="capitalize text-gray-500">{l.status}</span></p>
+        {l.status === 'disbursed' && <p className="text-sm">Still owing {money(owed)}{next && `. Next payment due ${next.due_date}`}</p>}
+        {l.status === 'pending' && can('loans.approve') && (l.created_by === me ? <p className="text-sm text-gray-500">Another staff member must approve this.</p>
+          : <div className="flex gap-2"><button className="btn flex-1" disabled={busy} onClick={() => confirm('Approve this loan?') && run(() => db.rpc('decide_loan', { p_id: l.id, p_approve: true }), 'Loan approved')}>Approve</button>
+            <button className="flex-1 text-red-700" disabled={busy} onClick={() => confirm('Reject this loan?') && run(() => db.rpc('decide_loan', { p_id: l.id, p_approve: false }), 'Loan rejected')}>Reject</button></div>)}
+        {l.status === 'approved' && can('loans.disburse') && <button className="btn w-full" disabled={busy} onClick={() => confirm(`Pay out ${money(l.approved)}, less any fees?`) && run(() => db.rpc('disburse_loan', { p_id: l.id }), 'Loan paid out')}>Pay out loan</button>}
+        {l.status === 'disbursed' && can('loans.repay') && <form className="flex gap-2" onChange={() => setKey(crypto.randomUUID())} onSubmit={async e => { const form = e.currentTarget, v = values(e); if (!confirm(`Record repayment of ${money(+v.amount)}?`)) return; if (await run(() => db.rpc('record_repayment', { p_loan: l.id, p_amount: v.amount, p_key: key }), 'Repayment recorded')) form.reset() }}>
+          <input name="amount" type="number" step="0.01" min="0.01" placeholder="Amount (GH₵)" aria-label="Repayment amount" required /><button className="btn" disabled={busy}>Repay</button></form>}
+      </div> })}
+    {!loans.length && <p className="text-gray-500">No loans yet.</p>}
+    {can('loans.create') && active.length > 0 && <form className="card space-y-2" onSubmit={async e => { const form = e.currentTarget, v = values(e); if (await run(() => db.rpc('apply_loan', { p_customer: c.id, p_product: v.product, p_amount: v.amount, p_periods: +v.periods }), 'Loan application saved')) form.reset() }}>
+      <h3 className="font-bold text-forest">New loan</h3>
+      <select name="product" aria-label="Loan type">{active.map(p => <option key={p.id} value={p.id}>{p.name}: {p.rate_percent}% per {p.frequency} period</option>)}</select>
+      <input name="amount" type="number" step="0.01" min="1" placeholder="Loan amount (GH₵)" aria-label="Loan amount" required />
+      <input name="periods" type="number" min="1" placeholder="Number of repayments" aria-label="Number of repayments" required />
+      <button className="btn w-full" disabled={busy}>Apply for loan</button></form>}
+    {!products.loading && !active.length && (can('settings.manage') ? <form className="card space-y-2" onSubmit={async e => { const v = values(e); await run(() => db.from('loan_products').insert({ name: v.name, method: v.method, rate_percent: v.rate, frequency: v.frequency, max_periods: +v.max }), 'Loan type created') }}>
+      <h3 className="font-bold text-forest">Create your first loan type</h3>
+      <input name="name" placeholder="Name, such as Business loan" aria-label="Name" required />
+      <input name="rate" type="number" step="0.01" min="0" max="100" placeholder="Interest % per repayment period" aria-label="Interest rate" required />
+      <select name="method" aria-label="Interest method"><option value="flat">Flat interest</option><option value="reducing">Reducing balance</option></select>
+      <select name="frequency" aria-label="Repayment frequency">{['daily', 'weekly', 'biweekly', 'monthly'].map(f => <option key={f}>{f}</option>)}</select>
+      <input name="max" type="number" min="1" max="1000" placeholder="Most repayments allowed" aria-label="Most repayments allowed" required />
+      <button className="btn w-full" disabled={busy}>Create loan type</button></form> : <p className="text-gray-500">Ask your administrator to set up a loan type.</p>)}
+  </div>
+}
+const owing = (rows: any[], id: string) => rows.filter(r => r.loan_id === id).reduce((a, r) => a + Math.round((+r.principal + +r.interest - +r.paid + +(r.penalty ?? 0) - +(r.penalty_paid ?? 0)) * 100), 0) / 100
+
+function Profile({ c, can, me }: { c: any; can: (p: string) => boolean; me: string }) {
+  const [n, setN] = useState(0), [view, setView] = useState('Savings')
+  const a = useRows('account_balances', '*'), t = useRows('financial_transactions', '*'), l = useRows('loans', '*', n), sc = useRows('loan_schedule', '*', n)
+  const account = a.rows.find(r => r.customer_id === c.id), history = t.rows.filter(r => r.customer_id === c.id), loans = l.rows.filter(r => r.customer_id === c.id)
+  const debt = loans.filter(x => x.status === 'disbursed').reduce((sum, x) => sum + owing(sc.rows, x.id), 0)
   return <>
-    <section className="card"><h3 className="font-bold text-forest">Savings account</h3><State s={{ ...a, rows: accounts }} empty="No account you can view." />
-      {accounts.map(r => <div className="row" key={r.account_id}><span>{r.account_number}</span><b>{money(r.balance)}</b></div>)}</section>
-    <section className="card"><h3 className="font-bold text-forest">Recent transactions</h3><State s={{ ...t, rows: history }} empty="No transactions yet." />
-      {history.slice(0, 10).map(r => <div className="row" key={r.id}><span className="capitalize">{r.txn_type}, {r.status}<small className="block text-gray-500">{new Date(r.created_at).toLocaleString('en-GH')}</small></span><b>{money(r.amount)}</b></div>)}</section>
-    <section className="card"><h3 className="font-bold text-forest">Personal details</h3>
-      {fields.slice(1).map(([k, label]) => <div className="row" key={k}><span className="text-gray-500">{label}</span><span>{c[k] ?? 'Not recorded'}</span></div>)}</section>
+    <section className="grid grid-cols-2 gap-3 rounded-3xl bg-forest p-5 text-white">
+      <p className="text-sm text-emerald-100">Savings<b className="block text-xl text-white">{a.loading ? '…' : account ? money(account.balance) : '—'}</b>{account?.account_number}</p>
+      <p className="text-sm text-emerald-100">Loan owing<b className="block text-xl text-gold">{l.loading || sc.loading ? '…' : l.error || sc.error ? '—' : money(debt)}</b></p>
+    </section>
+    <div className="flex rounded-full bg-gray-200 p-1">{['Savings', 'Loans', 'Details'].map(v => <button key={v} aria-pressed={v === view} onClick={() => setView(v)} className={`min-h-11 flex-1 rounded-full ${v === view ? 'bg-forest text-white' : 'text-gray-500'}`}>{v}</button>)}</div>
+    {view === 'Savings' && <section><State s={{ ...t, rows: history }} empty="No transactions yet." />
+      {history.slice(0, 10).map(r => <div className="row" key={r.id}><span className="capitalize">{r.txn_type}, {r.status}<small className="block text-gray-500">{new Date(r.created_at).toLocaleString('en-GH')}</small></span><b>{money(r.amount)}</b></div>)}</section>}
+    {view === 'Loans' && <Loans c={c} can={can} me={me} loans={loans} schedule={sc.rows} n={n} reload={() => setN(n + 1)} />}
+    {view === 'Details' && <section className="card">{fields.filter(f => !['customer_code', 'full_name', 'status'].includes(f[0])).map(([k, label]) => <div className="row" key={k}><span className="text-gray-500">{label}</span><span>{c[k] ?? 'Not recorded'}</span></div>)}</section>}
   </>
 }
 
-function Customers({ can }: { can: (p: string) => boolean }) {
+function Customers({ can, me }: { can: (p: string) => boolean; me: string }) {
   const [n, setN] = useState(0), [q, setQ] = useState(''), [open, setOpen] = useState<string>(), [edit, setEdit] = useState<'new' | 'edit'>()
   const s = useRows('customers', '*', n)
   const c = s.rows.find(r => r.id === open)
@@ -128,17 +187,17 @@ function Customers({ can }: { can: (p: string) => boolean }) {
   if (edit) return <CustomerForm initial={edit === 'edit' ? c : undefined} onSaved={saved} onCancel={() => setEdit(undefined)} />
   if (c) return <div className="space-y-3">
     <button className="py-2 text-forest underline" onClick={() => setOpen(undefined)}>Back to customers</button>
-    <div className="card flex items-center gap-3"><Avatar name={c.full_name} /><h2 className="flex-1 font-bold">{c.full_name}<small className="block font-normal text-gray-500">{custNo(c.customer_no)}, {c.status}</small></h2>
+    <div className="card flex items-center gap-3"><Avatar name={c.full_name} /><h2 className="flex-1 font-bold">{c.full_name}<small className="block font-normal text-gray-500">{c.customer_code}, {c.status}</small></h2>
       {can('customers.edit') && <button className="btn" onClick={() => setEdit('edit')}>Edit</button>}</div>
-    <Profile c={c} />
+    <Profile c={c} can={can} me={me} />
   </div>
-  const found = s.rows.filter(r => `${r.full_name} ${r.phone} ${custNo(r.customer_no)}`.toLowerCase().includes(q.toLowerCase()))
+  const found = s.rows.filter(r => `${r.full_name} ${r.phone} ${r.customer_code}`.toLowerCase().includes(q.toLowerCase()))
   return <div>
     {can('customers.register') && <button className="btn mb-3 w-full" onClick={() => setEdit('new')}>Register new customer</button>}
     <input type="search" aria-label="Search customers" placeholder="Search name, phone or customer ID" value={q} onChange={e => setQ(e.target.value)} />
     <State s={s} empty="No customers yet. Register your first one." />
     {!!s.rows.length && !found.length && <p className="py-3 text-gray-500">No customer matches that search.</p>}
-    {found.map(r => <button className="card mt-2 flex w-full items-center gap-3 text-left" key={r.id} onClick={() => setOpen(r.id)}><Avatar name={r.full_name} /><span className="font-semibold">{r.full_name}<small className="block font-normal text-gray-500">{custNo(r.customer_no)}, {r.phone}</small></span></button>)}
+    {found.map(r => <button className="card mt-2 flex w-full items-center gap-3 text-left" key={r.id} onClick={() => setOpen(r.id)}><Avatar name={r.full_name} /><span className="font-semibold">{r.full_name}<small className="block font-normal text-gray-500">{r.customer_code}, {r.phone}</small></span></button>)}
   </div>
 }
 
@@ -210,7 +269,7 @@ function App() {
     <main className="mx-auto w-full max-w-2xl pb-28 md:p-4">
       {tab === 'Home' ? <Home can={can} me={user} last={last} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : <div className="p-4"><h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
-          {tab === 'Customers' && <Customers can={can} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <Approvals me={user} />}{tab === 'Staff' && <Staff />}</div>}
+          {tab === 'Customers' && <Customers can={can} me={user} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <Approvals me={user} />}{tab === 'Staff' && <Staff />}</div>}
     </main>
   </div>
 }
