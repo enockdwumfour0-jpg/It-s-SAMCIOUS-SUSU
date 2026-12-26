@@ -192,6 +192,36 @@ function Profile({ c, can, me }: { c: any; can: (p: string) => boolean; me: stri
   </>
 }
 
+function TellerHome({ go, me, signOut }: { go: (t: string, type?: string) => void; me: string; signOut: () => void }) {
+  const staff = useRows('staff_profiles', 'id,full_name'), s = useRows('teller_sessions', '*')
+  const t = useRows('financial_transactions', 'id,txn_type,amount,status,created_at,initiated_by,customers(full_name)')
+  const name = staff.rows.find(r => r.id === me)?.full_name ?? 'Colleague'
+  const open = s.rows.find(r => r.staff_id === me && !r.closed_at)
+  const today = new Date().toISOString().slice(0, 10)
+  const mine = t.rows.filter(r => r.initiated_by === me && r.created_at.startsWith(today))
+  const total = (k: string) => t.loading ? '…' : t.error ? '—' : money(mine.filter(r => r.txn_type === k && r.status === 'posted').reduce((a, r) => a + Math.round(r.amount * 100), 0) / 100)
+  const waiting = mine.filter(r => r.status === 'pending').length
+  const time = (d: string) => new Date(d).toLocaleTimeString('en-GH', { hour: 'numeric', minute: '2-digit' })
+  const actions: [string, string, () => void][] = [['Deposit', 'Deposit', () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', () => go('Transactions', 'withdrawal')], ['Customers', 'Find customer or repay loan', () => go('Customers')]]
+  return <div>
+    <header className="flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-4 text-white md:rounded-t-2xl"><Avatar name={name} />
+      <p className="flex-1 leading-tight"><b className="block">{name}</b><small className="text-emerald-100">Teller</small></p>
+      <button className="p-2 text-gold" aria-label="Sign out" onClick={signOut}><Icon n="Out" /></button></header>
+    <div className="space-y-4 p-4">
+      <section className={`rounded-2xl border-2 p-4 ${open ? 'border-forest bg-mint' : 'border-gold bg-amber-50'}`}>
+        <h2 className="text-lg font-bold text-forest">{s.loading ? 'Checking your cash session…' : s.error ? 'Could not check your cash session' : open ? 'Cash session open' : 'Cash session not open'}</h2>
+        {!s.loading && !s.error && <><p className="mt-1 text-sm">{open ? `Since ${time(open.opened_at)} with ${money(open.opening_cash)}.` : 'Open it before you take or pay out cash, so the money is counted.'}</p>
+          <button className="btn mt-3 w-full" onClick={() => go('Teller')}>{open ? 'Count cash and close' : 'Open cash session'}</button></>}
+      </section>
+      <div className="grid grid-cols-2 gap-3">{actions.map(([icon, label, act], i) => <button key={label} onClick={act} className={`flex min-h-24 items-center justify-center gap-3 rounded-2xl p-3 font-bold ${i === 2 ? 'col-span-2 !min-h-14 border border-forest bg-white text-forest' : 'flex-col bg-forest text-white'}`}><span className={i === 2 ? '' : 'text-gold'}><Icon n={icon} /></span>{label}</button>)}</div>
+      <section className="card"><h2 className="font-bold text-forest">Your work today</h2>
+        {[['Deposits', total('deposit')], ['Withdrawals paid', total('withdrawal')], ['Waiting for approval', t.loading ? '…' : String(waiting)]].map(([k, v]) => <div className="row last:border-0" key={k}><span className="text-gray-600">{k}</span><b className="tabular-nums">{v}</b></div>)}</section>
+      <section className="card"><h2 className="font-bold text-forest">Your transactions today</h2><State s={{ ...t, rows: mine }} empty="Nothing recorded yet today." />
+        {mine.slice(0, 10).map(r => <div className="row last:border-0" key={r.id}><span>{r.customers?.full_name ?? 'Customer'}<small className="block text-gray-500 capitalize">{r.txn_type}, {r.status}, {time(r.created_at)}</small></span><b>{money(r.amount)}</b></div>)}</section>
+    </div>
+  </div>
+}
+
 function Dashboard({ can, go, me, signOut }: { can: (p: string) => boolean; go: (t: string, type?: string) => void; me: string; signOut: () => void }) {
   const [d, setD] = useState<any>(), [err, setErr] = useState(''), [n, setN] = useState(0), [period, setPeriod] = useState('today'), [at, setAt] = useState('')
   useEffect(() => { setAt(''); db.rpc('dashboard_summary').then(({ data, error }) => { if (data) setD(data); setErr(error?.message ?? ''); setAt(new Date().toLocaleTimeString('en-GH')) }) }, [n])
@@ -395,9 +425,28 @@ function Staff() {
   const [n, setN] = useState(0), [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const staff = useRows('staff_profiles', '*', n), roles = useRows('roles'), links = useRows('staff_roles', '*', n), areas = useRows('collection_areas', '*')
+  const [open, setOpen] = useState<string>()
+  const posts = useRows('staff_area_assignments', '*', n), tx = useRows('financial_transactions', '*,customers(full_name)')
+  const rolesOf = (id: string) => links.rows.filter(l => l.staff_id === id).map(l => roles.rows.find(r => r.key === l.role_key)?.name ?? l.role_key).join(', ') || 'No roles'
   const toggle = async (staff_id: string, role_key: string, on: boolean) => {
     const r = on ? await db.from('staff_roles').insert({ staff_id, role_key }).select() : await db.from('staff_roles').delete().match({ staff_id, role_key }).select()
     setMsg(r.error?.message ?? (r.data?.length ? 'Roles saved' : 'You are not allowed to change that role')); setN(n + 1)
+  }
+  const p = staff.rows.find(r => r.id === open)
+  if (p) {
+    const facts: [string, string][] = [['Status', p.is_active ? 'Active' : 'Deactivated'], ['Email', p.email], ['Phone', p.phone], ['Ghana Card', p.national_id], ['Collection areas', posts.rows.filter(a => a.staff_id === p.id).map(a => areas.rows.find(x => x.id === a.area_id)?.name).join(', ') || 'None assigned'], ['Added', new Date(p.created_at).toLocaleDateString('en-GH', { dateStyle: 'medium' })]]
+    const done = tx.rows.filter(r => r.initiated_by === p.id)
+    return <div className="space-y-3">
+      <button className="py-2 text-forest underline" onClick={() => { setMsg(''); setOpen(undefined) }}>Back to staff list</button>
+      <section className="flex flex-col items-center gap-2 rounded-3xl bg-forest p-6 text-center text-white"><Avatar name={p.full_name} /><h2 className="text-xl font-bold">{p.full_name}</h2><p className="text-sm text-gold">{rolesOf(p.id)}</p></section>
+      <p role="status" className="text-forest">{msg}</p>
+      <section className="card">{facts.map(([k, v]) => <div className="row last:border-0" key={k}><span className="text-gray-500">{k}</span><span className="break-all text-right">{v}</span></div>)}</section>
+      <section className="card"><h3 className="font-bold text-forest">Roles</h3>
+        {roles.rows.map(r => <label key={r.key} className="flex min-h-11 items-center gap-3"><input type="checkbox" className="!w-auto" checked={links.rows.some(l => l.staff_id === p.id && l.role_key === r.key)} onChange={e => { if (confirm(`${e.target.checked ? 'Give' : 'Remove'} the ${r.name} role ${e.target.checked ? 'to' : 'from'} ${p.full_name}?`)) toggle(p.id, r.key, e.target.checked) }} />{r.name}</label>)}</section>
+      <section className="card"><h3 className="font-bold text-forest">Recent transactions</h3><State s={{ ...tx, rows: done }} empty="No transactions recorded yet." />
+        {done.slice(0, 10).map(r => <div className="row last:border-0" key={r.id}><span>{r.customers?.full_name ?? 'Customer'}<small className="block text-gray-500 capitalize">{r.txn_type}, {r.status}, {new Date(r.created_at).toLocaleDateString('en-GH', { dateStyle: 'medium' })}</small></span><b>{money(r.amount)}</b></div>)}</section>
+      <button className="w-full py-3 font-semibold text-red-700" onClick={async () => { if (!confirm(`${p.is_active ? 'Deactivate' : 'Activate'} ${p.full_name}?`)) return; const r = await db.from('staff_profiles').update({ is_active: !p.is_active }).eq('id', p.id).select('id'); setMsg(r.error?.message ?? (r.data?.length ? 'Staff updated' : 'You are not allowed to change this account')); setN(n + 1) }}>{p.is_active ? 'Deactivate account' : 'Activate account'}</button>
+    </div>
   }
   return <div className="space-y-3">
     <form className="card space-y-2" onSubmit={async e => {
@@ -426,10 +475,9 @@ function Staff() {
       <button className="btn w-full" disabled={busy}>{busy ? 'Adding…' : 'Add staff member'}</button>
     </form>
     <p role="status" className="text-forest">{msg}</p><State s={staff} empty="No staff yet." />
-    {staff.rows.map(p => <fieldset key={p.id} className="border-b border-gray-200 py-3"><legend className="font-semibold">{p.full_name}{!p.is_active && ' (deactivated)'}</legend>
-      <button type="button" className="py-2 text-sm text-forest underline" onClick={async () => { if (!confirm(`${p.is_active ? 'Deactivate' : 'Activate'} ${p.full_name}?`)) return; const r = await db.from('staff_profiles').update({ is_active: !p.is_active }).eq('id', p.id).select('id'); setMsg(r.error?.message ?? (r.data?.length ? 'Staff updated' : 'You are not allowed to change this account')); setN(n + 1) }}>{p.is_active ? 'Deactivate' : 'Activate'}</button><br />
-      {roles.rows.map(r => <label key={r.key} className="mr-4 inline-flex gap-2 py-2"><input type="checkbox" className="!w-auto" checked={links.rows.some(l => l.staff_id === p.id && l.role_key === r.key)} onChange={e => toggle(p.id, r.key, e.target.checked)} />{r.name}</label>)}
-    </fieldset>)}</div>
+    {staff.rows.map(p => <button key={p.id} className="card flex w-full items-center gap-3 text-left" onClick={() => { setMsg(''); setOpen(p.id); scrollTo(0, 0) }}><Avatar name={p.full_name} />
+      <span className="flex-1 font-semibold">{p.full_name}<small className="block font-normal text-gray-500">{rolesOf(p.id)}{!p.is_active && ', deactivated'}</small></span><span aria-hidden="true" className="text-gray-400">›</span></button>)}
+  </div>
 }
 
 function Teller({ me }: { me: string }) {
@@ -608,6 +656,7 @@ function App() {
       <span className="hidden md:block">{out}</span></nav>
     <main className="mx-auto w-full max-w-2xl pb-28 md:p-4">
       {tab === 'Home' && (can('reports.generate') || access.roles.includes('super_admin')) ? <Dashboard can={can} me={user} signOut={() => db.auth.signOut()} go={x => setTab(x)} />
+        : tab === 'Home' && access.roles.includes('teller') ? <TellerHome me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : tab === 'Home' ? <Home can={can} me={user} last={last} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : <div className="p-4">{['Profile', 'Teller', 'Field', 'Accounting', 'Staff'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
           {tab === 'Customers' && <Customers can={can} me={user} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <Approvals me={user} />}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
