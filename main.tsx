@@ -131,13 +131,14 @@ function Loans({ c, can, me, loans, schedule, reload, n }: { c: any; can: (p: st
   const active = products.rows.filter(p => p.is_active)
   return <div className="space-y-3">
     <p role="status" className="text-forest">{msg}</p>
-    {loans.map(l => { const owed = owing(schedule, l.id), next = schedule.filter(r => r.loan_id === l.id && +r.paid < +r.principal + +r.interest).sort((x, y) => x.n - y.n)[0]
+    {loans.filter(l => l.status !== 'cancelled').map(l => { const owed = owing(schedule, l.id), next = schedule.filter(r => r.loan_id === l.id && +r.paid < +r.principal + +r.interest).sort((x, y) => x.n - y.n)[0]
       return <div className="card space-y-2" key={l.id}>
         <p className="flex justify-between"><b>{money(l.approved ?? l.requested)}<small className="block font-normal text-gray-500">Loan account LN-{String(l.loan_no).padStart(5, '0')}</small></b><span className="capitalize text-gray-500">{l.status}</span></p>
         {l.status === 'disbursed' && <p className="text-sm">Still owing {money(owed)}{next && `. Next payment due ${next.due_date}`}</p>}
-        {l.status === 'pending' && can('loans.approve') && (l.created_by === me ? <p className="text-sm text-gray-500">Another staff member must approve this.</p>
+        {l.status === 'pending' && can('loans.approve') && (l.created_by === me && !can('loans.self_approve') ? <p className="text-sm text-gray-500">Another staff member must approve this.</p>
           : <div className="flex gap-2"><button className="btn flex-1" disabled={busy} onClick={() => confirm('Approve this loan?') && run(() => db.rpc('decide_loan', { p_id: l.id, p_approve: true }), 'Loan approved')}>Approve</button>
             <button className="flex-1 text-red-700" disabled={busy} onClick={() => confirm('Reject this loan?') && run(() => db.rpc('decide_loan', { p_id: l.id, p_approve: false }), 'Loan rejected')}>Reject</button></div>)}
+        {['pending', 'approved'].includes(l.status) && (l.created_by === me || can('loans.self_approve')) && <button className="w-full py-2 text-red-700 underline" disabled={busy} onClick={() => confirm('Cancel this loan application?') && run(() => db.rpc('cancel_loan', { p_id: l.id }), 'Loan application cancelled')}>Cancel application</button>}
         {l.status === 'approved' && can('loans.disburse') && <button className="btn w-full" disabled={busy} onClick={() => confirm(`Pay out ${money(l.approved)}, less any fees?`) && run(() => db.rpc('disburse_loan', { p_id: l.id }), 'Loan paid out')}>Pay out loan</button>}
         {l.status === 'disbursed' && can('loans.repay') && <form className="flex gap-2" onChange={() => setKey(crypto.randomUUID())} onSubmit={async e => { const form = e.currentTarget, v = values(e); if (!confirm(`Record repayment of ${money(+v.amount)}?`)) return; if (await run(() => db.rpc('record_repayment', { p_loan: l.id, p_amount: v.amount, p_key: key, p_account: v.account }), 'Repayment recorded')) form.reset() }}>
           <input name="amount" type="number" step="0.01" min="0.01" placeholder="Amount (GH₵)" aria-label="Repayment amount" required /><button className="btn" disabled={busy}>Repay</button></form>}
@@ -182,6 +183,7 @@ function Profile({ c, can, me }: { c: any; can: (p: string) => boolean; me: stri
       {(can('customers.register') || can('savings.withdraw')) && <form className="my-3 flex gap-2" onSubmit={async e => { const v = values(e); if (!confirm('Open a new savings account?')) return; setBusy(true); const { data, error } = await db.rpc('open_savings_account', { p_customer: c.id, p_product: v.product }); setBusy(false); setMsg(error?.message ?? `Account ${data.account_number} opened`); if (!error) { setPicked(data.id); setN(n + 1) } }}>
         <select name="product" aria-label="New account type">{types.rows.filter(p => p.is_active).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select><button className="btn whitespace-nowrap" disabled={busy}>Open account</button></form>}
       <p role="status" className="text-forest">{msg}</p>
+      {chosen && accounts.length > 1 && !t.loading && !history.length && can('customers.edit') && <button className="py-2 text-red-700 underline" disabled={busy} onClick={async () => { if (!confirm(`Delete empty account ${chosen.account_number}?`)) return; setBusy(true); const { error } = await db.rpc('delete_savings_account', { p_id: chosen.account_id }); setBusy(false); setMsg(error?.message ?? 'Account deleted'); if (!error) { setPicked(''); setN(n + 1) } }}>Delete this empty account</button>}
       <h3 className="mt-4 font-bold text-forest">Transactions for {chosen?.account_number}</h3>
       <State s={{ ...t, rows: history }} empty="No transactions yet." />
       {history.slice(0, 10).map(r => <div className="row" key={r.id}><span className="capitalize">{r.txn_type}, {r.status}<small className="block text-gray-500">{new Date(r.created_at).toLocaleString('en-GH')}</small></span><b>{money(r.amount)}</b></div>)}</section>}
@@ -191,8 +193,8 @@ function Profile({ c, can, me }: { c: any; can: (p: string) => boolean; me: stri
 }
 
 function Dashboard({ can, go, me, signOut }: { can: (p: string) => boolean; go: (t: string, type?: string) => void; me: string; signOut: () => void }) {
-  const [d, setD] = useState<any>(), [err, setErr] = useState(''), [n, setN] = useState(0), [period, setPeriod] = useState('today')
-  useEffect(() => { db.rpc('dashboard_summary').then(({ data, error }) => { setD(data); setErr(error?.message ?? '') }) }, [n])
+  const [d, setD] = useState<any>(), [err, setErr] = useState(''), [n, setN] = useState(0), [period, setPeriod] = useState('today'), [at, setAt] = useState('')
+  useEffect(() => { setAt(''); db.rpc('dashboard_summary').then(({ data, error }) => { if (data) setD(data); setErr(error?.message ?? ''); setAt(new Date().toLocaleTimeString('en-GH')) }) }, [n])
   const staff = useRows('staff_profiles', 'id,full_name'), t = useRows('financial_transactions', '*,customers(full_name)', n)
   const name = staff.rows.find(r => r.id === me)?.full_name ?? ''
   const m = (v: unknown) => d ? money(Number(v)) : '…', num = (v: unknown) => d ? String(v) : '…'
@@ -205,8 +207,9 @@ function Dashboard({ can, go, me, signOut }: { can: (p: string) => boolean; go: 
       <p className="flex-1 leading-tight"><b className="block">Management dashboard</b><small className="text-emerald-100">{name}</small></p>
       <button className="p-2 text-gold" aria-label="Sign out" onClick={signOut}><Icon n="Out" /></button></header>
     <div className="space-y-4 p-4">
-      <div className="flex items-center justify-between text-sm text-gray-500"><span>{new Date().toLocaleDateString('en-GH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span><button className="py-2 font-semibold text-forest underline" onClick={() => setN(n + 1)}>Refresh</button></div>
+      <div className="flex items-center justify-between text-sm text-gray-500"><span>{new Date().toLocaleDateString('en-GH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span><button className="py-2 font-semibold text-forest underline" disabled={!at} onClick={() => setN(n + 1)}>{!at ? 'Refreshing…' : 'Refresh'}</button></div>
       {err && <p role="alert" className="text-red-700">{err}</p>}
+      <p role="status" className="text-xs text-gray-500">{at && !err ? `Updated at ${at}` : ''}</p>
       <section className="rounded-2xl bg-forest p-4 text-white">
         <p className="text-sm text-emerald-100">Total customer savings</p><p className="text-3xl font-bold tabular-nums">{m(d?.savings)}</p>
         <div className="mt-3 flex justify-between border-t border-white/20 pt-3 text-sm text-emerald-100"><p>Loans outstanding<b className="block text-lg text-gold">{m(d?.outstanding)}</b></p><p className="text-right">Customers<b className="block text-lg text-white">{num(d?.customers)}</b></p></div>
@@ -581,7 +584,7 @@ function App() {
   if (!user) return <Login />
   const out = <button className="px-3 py-2 underline" onClick={() => db.auth.signOut()}>Sign out</button>
   if (!access) return <div className="p-6">{err || 'Loading your access…'} {out}</div>
-  const can = (p: string) => access.permissions.includes(p)
+  const can = (p: string) => p === 'loans.self_approve' ? access.roles.includes('super_admin') : access.permissions.includes(p)
   if (!access.roles.length && !access.permissions.length) return <div className="p-6">Your account has no active access. Ask your administrator. {out}</div>
   const tabs = ['Home',
     (can('customers.view') || can('customers.view_assigned') || can('customers.register')) && 'Customers',
