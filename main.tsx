@@ -99,7 +99,7 @@ function Login() {
 }
 
 const icons: Record<string, string> = {
-  Home: 'M3 11l9-8 9 8M5 10v10h14V10', Customers: 'M16 20v-2a4 4 0 00-8 0v2M12 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7',
+  Home: 'M3 11l9-8 9 8M5 10v10h14V10', Savings: 'M4 7h15a1 1 0 011 1v11H5a1 1 0 01-1-1zM4 7l11-3v3M16 13h.01', Loans: 'M3 6h18v12H3zM12 15a3 3 0 100-6 3 3 0 000 6M6 9v.01M18 15v.01', Customers: 'M16 20v-2a4 4 0 00-8 0v2M12 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7',
   Transactions: 'M7 7h13l-4-4M17 17H4l4 4', Approvals: 'M5 12l4 4L19 6', Staff: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
   Deposit: 'M12 4v12M7 11l5 5 5-5M5 20h14', Withdraw: 'M12 16V4M7 9l5-5 5 5M5 20h14', Out: 'M12 3v9M7 6a8 8 0 1010 0', Eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6', Teller: 'M3 7h18v12H3zM3 11h18M7 15h4', Accounting: 'M5 3h14v18H5zM9 7h6M9 12h6M9 17h3', Field: 'M12 21s7-6 7-11a7 7 0 10-14 0c0 5 7 11 7 11zM12 12a2 2 0 100-4 2 2 0 000 4', More: 'M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z', Bell: 'M6 17v-6a6 6 0 0112 0v6l2 2H4zM10 22h4' }
 const Round = ({ n, label, onClick }: { n: string; label: string; onClick: () => void }) => <button onClick={onClick} className="flex flex-col items-center gap-2 text-center text-sm leading-tight text-gray-700"><span className="grid h-14 w-14 place-items-center rounded-full bg-forest text-gold shadow"><Icon n={n} /></span>{label}</button>
@@ -153,6 +153,37 @@ const LoanFields = ({ loan }: { loan?: any }) => <>{detailFields.map(([k, label,
 const loanDetails = (v: Record<string, string>) => Object.fromEntries(detailFields.map(([k]) => [k, v[k] ?? '']))
 const loanDocs = ['application form', 'guarantor ID', 'proof of income', 'other document']
 
+// shrink phone photos so they upload quickly and stay under the 5 MB limit
+async function shrink(file: File) {
+  const img = await createImageBitmap(file), k = Math.min(1, 1200 / Math.max(img.width, img.height))
+  const box = document.createElement('canvas'); box.width = img.width * k; box.height = img.height * k
+  box.getContext('2d')!.drawImage(img, 0, 0, box.width, box.height)
+  return new Promise<Blob>((ok, no) => box.toBlob(b => b ? ok(b) : no(new Error('Could not read that photo')), 'image/jpeg', 0.85))
+}
+
+function Identity({ c, loan, editable }: { c: any; loan: string; editable: boolean }) {
+  const [urls, setUrls] = useState<Record<string, string>>({}), [msg, setMsg] = useState(''), [busy, setBusy] = useState(''), [n, setN] = useState(0)
+  const bucket = db.storage.from('customer-documents')
+  const shots: [string, string, 'user' | 'environment' | undefined][] = [['Customer photo', 'At registration', undefined], [`${loan} borrower face`, 'Face today', 'user'], [`${loan} thumbprint`, 'Thumbprint', 'environment']]
+  useEffect(() => { bucket.list(c.id, { limit: 100, sortBy: { column: 'created_at', order: 'desc' } }).then(async ({ data, error }) => {
+    if (error) return setMsg(error.message)
+    const found: Record<string, string> = {}
+    for (const [key] of shots) { const f = data?.find(x => x.name.startsWith(key + '__')); if (f) found[key] = (await bucket.createSignedUrl(`${c.id}/${f.name}`, 600)).data?.signedUrl ?? '' }
+    setUrls(found) }) }, [c.id, loan, n])
+  const take = async (key: string, file?: File) => {
+    if (!file) return
+    setBusy(key); setMsg('')
+    try { const { error } = await bucket.upload(`${c.id}/${key}__${Date.now()}.jpg`, await shrink(file), { contentType: 'image/jpeg' }); setMsg(error?.message ?? 'Saved'); setN(x => x + 1) }
+    catch { setMsg('Could not read that photo. Try again.') }
+    setBusy('') }
+  return <div className="rounded-xl bg-stone-50 p-3"><h3 className="font-semibold text-forest">Identity check</h3>
+    <div className="mt-2 grid grid-cols-3 gap-2 text-center text-xs">{shots.map(([key, label, camera]) => <div key={key}>
+      {urls[key] ? <a href={urls[key]} target="_blank" rel="noreferrer"><img src={urls[key]} alt={`${label}, ${c.full_name}`} className="h-24 w-full rounded-lg object-cover" /></a> : <span className="grid h-24 place-items-center rounded-lg border border-dashed border-gray-300 text-gray-400">None</span>}
+      <span className="mt-1 block">{label}</span>
+      {camera && editable && <label className="mt-1 block cursor-pointer rounded-lg border border-forest bg-white py-2 font-semibold text-forest">{busy === key ? 'Saving…' : urls[key] ? 'Retake' : 'Take photo'}<input type="file" accept="image/*" capture={camera} className="sr-only" disabled={!!busy} onChange={e => { take(key, e.target.files?.[0]); e.target.value = '' }} /></label>}</div>)}</div>
+    <p role="status" className="text-sm text-forest">{msg}</p></div>
+}
+
 function Repayments({ loan, rows, reversals, can, run, busy }: { loan: any; rows: any[]; reversals: any[]; can: (p: string) => boolean; run: (job: () => PromiseLike<{ error: { message: string } | null }>, ok: string) => Promise<boolean>; busy: boolean }) {
   const mine = rows.filter(r => r.loan_id === loan.id).sort((a, b) => b.created_at.localeCompare(a.created_at))
   const newest = mine.find(r => !r.reversed_at), waiting = reversals.find(v => v.status === 'pending' && mine.some(r => r.id === v.repayment_id))
@@ -163,7 +194,8 @@ function Repayments({ loan, rows, reversals, can, run, busy }: { loan: any; rows
   </details>
 }
 
-function Loans({ c, can, me, loans, schedule, reload, n }: { c: any; can: (p: string) => boolean; me: string; loans: any[]; schedule: any[]; reload: () => void; n: number }) {
+function Loans({ c, can, me, loans, schedule, reload, n, mode, onApplied }: { onApplied?: (id: string) => void; mode?: 'apply' | 'detail'; c: any; can: (p: string) => boolean; me: string; loans: any[]; schedule: any[]; reload: () => void; n: number }) {
+  const [adding, setAdding] = useState(false)
   const products = useRows('loan_products', '*', n), reps = useRows('loan_repayments', '*', n), reversals = useRows('loan_repayment_reversals', '*', n)
   const [draft, setDraft] = useState({ product: '', amount: '', periods: '' }), [editing, setEditing] = useState(''), [files, setFiles] = useState('')
   const [msg, setMsg] = useState(''), [busy, setBusy] = useState(false), [key, setKey] = useState(() => crypto.randomUUID())
@@ -186,6 +218,7 @@ function Loans({ c, can, me, loans, schedule, reload, n }: { c: any; can: (p: st
         {l.status === 'pending' && (l.created_by === me && can('loans.create') || can('loans.self_approve')) && (editing === l.id
           ? <form className="space-y-2" onSubmit={async e => { const v = values(e); if (await run(() => db.rpc('update_loan_details', { p_id: l.id, p_details: loanDetails(v) }), 'Details saved')) setEditing('') }}><LoanFields loan={l} /><button className="btn w-full" disabled={busy}>Save details</button></form>
           : <button className="w-full py-2 text-forest underline" onClick={() => setEditing(l.id)}>Edit purpose and guarantor</button>)}
+        <Identity c={c} loan={loanNo(l.loan_no)} editable={l.status === 'pending' && (can('customers.register') || can('customers.edit'))} />
         <button className="w-full py-2 text-forest underline" aria-expanded={files === l.id} onClick={() => setFiles(files === l.id ? '' : l.id)}>{files === l.id ? 'Hide' : 'Show'} loan documents</button>
         {files === l.id && <Documents c={c} can={can} loan={loanNo(l.loan_no)} />}
         {['pending', 'under_review'].includes(l.status) && can('loans.approve') && (l.created_by === me && !can('loans.self_approve') ? <p className="text-sm text-gray-500">Another staff member must review and approve this.</p>
@@ -200,8 +233,9 @@ function Loans({ c, can, me, loans, schedule, reload, n }: { c: any; can: (p: st
         {l.status === 'disbursed' && can('loans.repay') && <form className="flex gap-2" onChange={() => setKey(crypto.randomUUID())} onSubmit={async e => { const form = e.currentTarget, v = values(e); if (!confirm(`Record repayment of ${money(+v.amount)}?`)) return; if (await run(() => db.rpc('record_repayment', { p_loan: l.id, p_amount: v.amount, p_key: key }), 'Repayment recorded')) form.reset() }}>
           <input name="amount" type="number" step="0.01" min="0.01" placeholder="Amount (GH₵)" aria-label="Repayment amount" required /><button className="btn" disabled={busy}>Repay</button></form>}
       </div> })}
-    {!loans.length && <p className="text-gray-500">No loans yet.</p>}
-    {can('loans.create') && active.length > 0 && <form className="card space-y-2" onSubmit={async e => { const form = e.currentTarget, v = values(e); if (await run(() => db.rpc('apply_loan', { p_customer: c.id, p_product: v.product, p_amount: v.amount, p_periods: +v.periods, p_details: loanDetails(v) }), 'Application submitted for review. You can add documents under it.')) { form.reset(); setDraft({ product: '', amount: '', periods: '' }) } }}
+    {!mode && !loans.length && <p className="text-gray-500">No loans yet.</p>}
+    {!mode && can('loans.create') && active.length > 0 && !adding && <button className="btn w-full" onClick={() => setAdding(true)}>New loan application</button>}
+    {(mode === 'apply' || !mode && adding) && can('loans.create') && active.length > 0 && <form className="card space-y-2" onSubmit={async e => { const form = e.currentTarget, v = values(e); if (await run(() => db.rpc('apply_loan', { p_customer: c.id, p_product: v.product, p_amount: v.amount, p_periods: +v.periods, p_details: loanDetails(v) }).then(r => { if (r.data) onApplied?.(r.data.id); return r }), 'Application saved. Now take the face photo and thumbprint.')) { form.reset(); setDraft({ product: '', amount: '', periods: '' }); setAdding(false) } }}
       onChange={e => { const f = new FormData(e.currentTarget); setDraft({ product: String(f.get('product')), amount: String(f.get('amount')), periods: String(f.get('periods')) }) }}>
       <h3 className="font-bold text-forest">New loan</h3>
       <select name="product" aria-label="Loan type">{active.map(p => <option key={p.id} value={p.id}>{p.name}: {p.rate_percent}% per {p.frequency} period</option>)}</select>
@@ -210,7 +244,7 @@ function Loans({ c, can, me, loans, schedule, reload, n }: { c: any; can: (p: st
       {estimate && <p className={`rounded-lg p-3 text-sm ${estimate.interest > +draft.amount / 2 ? 'bg-amber-100 text-amber-900' : 'bg-mint'}`}>Customer will repay <b>{money(estimate.total)}</b>, of which interest is <b>{money(estimate.interest)}</b>.</p>}
       <LoanFields />
       <button className="btn w-full" disabled={busy}>Submit application</button></form>}
-    {!products.loading && !active.length && (can('settings.manage') ? <form className="card space-y-2" onSubmit={async e => { const v = values(e); await run(() => db.from('loan_products').insert({ name: v.name, method: v.method, rate_percent: v.rate, frequency: v.frequency, max_periods: +v.max }), 'Loan type created') }}>
+    {mode !== 'detail' && !products.loading && !active.length && (can('settings.manage') ? <form className="card space-y-2" onSubmit={async e => { const v = values(e); await run(() => db.from('loan_products').insert({ name: v.name, method: v.method, rate_percent: v.rate, frequency: v.frequency, max_periods: +v.max }), 'Loan type created') }}>
       <h3 className="font-bold text-forest">Create your first loan type</h3>
       <input name="name" placeholder="Name, such as Business loan" aria-label="Name" required />
       <input name="rate" type="number" step="0.01" min="0" max="100" placeholder="Interest % per repayment period" aria-label="Interest rate" required />
@@ -220,7 +254,74 @@ function Loans({ c, can, me, loans, schedule, reload, n }: { c: any; can: (p: st
       <button className="btn w-full" disabled={busy}>Create loan type</button></form> : <p className="text-gray-500">Ask your administrator to set up a loan type.</p>)}
   </div>
 }
+function LoansPage({ can, me }: { can: (p: string) => boolean; me: string }) {
+  const [n, setN] = useState(0), [stage, setStage] = useState(''), [q, setQ] = useState(''), [open, setOpen] = useState(''), [adding, setAdding] = useState(false), [pick, setPick] = useState<any>()
+  const l = useRows('loans', '*,customers(*)', n), sc = useRows('loan_schedule', '*', n), customers = useRows('customers', '*', n)
+  const today = new Date().toISOString().slice(0, 10), reload = () => setN(x => x + 1)
+  const late = (x: any) => x.status === 'disbursed' && sc.rows.some(r => r.loan_id === x.id && r.due_date < today && +r.paid < +r.principal + +r.interest)
+  const stages: [string, string, (x: any) => boolean][] = [['pending', 'To review', x => x.status === 'pending'], ['under_review', 'To approve', x => x.status === 'under_review'], ['approved', 'To pay out', x => x.status === 'approved'], ['disbursed', 'Active', x => x.status === 'disbursed'], ['overdue', 'Overdue', late], ['closed', 'Completed', x => x.status === 'closed'], ['rejected', 'Rejected', x => x.status === 'rejected']]
+  const current = stages.find(s => s[0] === stage) ?? stages.find(s => l.rows.some(s[2])) ?? stages[0]
+  const match = (text: string) => text.toLowerCase().includes(q.trim().toLowerCase())
+  const list = l.rows.filter(x => q.trim() ? x.status !== 'cancelled' && match(`${x.customers?.full_name} ${x.customers?.customer_code} ${loanNo(x.loan_no)}`) : current[2](x)).sort((a, b) => b.created_at.localeCompare(a.created_at))
+  const chosen = l.rows.find(x => x.id === open)
+  const back = () => { setOpen(''); setAdding(false); setPick(undefined); setQ(''); reload() }
+  const Back = () => <button className="py-2 text-forest underline" onClick={back}>Back to all loans</button>
+  const Who = ({ c }: { c: any }) => <div className="card flex items-center gap-3"><Avatar name={c.full_name} /><p><b className="block">{c.full_name}</b><small className="text-gray-500">{c.customer_code}, {c.phone}</small></p></div>
+  if (chosen) return <div className="space-y-3"><Back /><Who c={chosen.customers} /><Loans mode="detail" c={chosen.customers} can={can} me={me} loans={[chosen]} schedule={sc.rows} n={n} reload={reload} /></div>
+  if (adding) {
+    const found = customers.rows.filter(c => c.approval === 'approved' && c.status === 'active' && match(`${c.full_name} ${c.phone} ${c.customer_code}`))
+    return <div className="space-y-3"><Back />
+      <h2 className="text-lg font-bold text-forest">New loan application</h2>
+      {pick ? <><Who c={pick} /><button className="py-2 text-forest underline" onClick={() => setPick(undefined)}>Choose a different customer</button>
+        <Loans mode="apply" c={pick} can={can} me={me} loans={[]} schedule={[]} n={n} reload={reload} onApplied={id => { setStage('pending'); back(); setOpen(id) }} /></>
+        : <section className="card"><input placeholder="Search name, phone or customer ID" aria-label="Search customers" value={q} onChange={e => setQ(e.target.value)} />
+          <State s={{ ...customers, rows: found }} empty="No approved customer matches." />
+          {found.slice(0, 30).map(c => <button key={c.id} className="row w-full text-left last:border-0" onClick={() => { setPick(c); setQ('') }}><span>{c.full_name}<small className="block text-gray-500">{c.customer_code}, {c.phone}</small></span><span aria-hidden="true" className="text-gray-400">›</span></button>)}</section>}
+    </div>
+  }
+  return <div className="space-y-3">
+    {can('loans.create') && <button className="btn w-full" onClick={() => { setQ(''); setAdding(true) }}>New loan application</button>}
+    <div className="grid grid-cols-4 gap-2">{stages.map(([key, label, test]) => <button key={key} aria-pressed={!q && key === current[0]} onClick={() => { setStage(key); setQ('') }} className={`rounded-xl border p-2 text-center ${!q && key === current[0] ? 'border-forest bg-forest text-white' : 'border-gray-200 bg-white'}`}><b className={`block text-lg ${key === 'overdue' && l.rows.some(test) ? 'text-red-600' : ''}`}>{l.loading || sc.loading ? '…' : l.rows.filter(test).length}</b><span className="text-xs">{label}</span></button>)}</div>
+    <input placeholder="Search all loans by name or LN number" aria-label="Search loans" value={q} onChange={e => setQ(e.target.value)} />
+    <section className="card"><h2 className="font-bold text-forest">{q.trim() ? 'Search results' : current[1]}</h2>
+      <State s={{ loading: l.loading || sc.loading, error: l.error ?? sc.error, rows: list }} empty="No loans here." />
+      {list.map(x => <button key={x.id} className="row w-full text-left last:border-0" onClick={() => setOpen(x.id)}><span className="min-w-0 flex-1">{x.customers?.full_name}<small className="block text-gray-500">{loanNo(x.loan_no)}, {loanStatus[x.status] ?? x.status}{late(x) && <b className="text-red-700">, overdue</b>}</small></span>
+        <span className="text-right"><b>{money(x.approved ?? x.requested)}</b>{x.status === 'disbursed' && <small className="block text-gray-500">Owing {money(owing(sc.rows, x.id))}</small>}</span></button>)}</section>
+  </div>
+}
 const owing = (rows: any[], id: string) => rows.filter(r => r.loan_id === id).reduce((a, r) => a + Math.round((+r.principal + +r.interest - +r.paid + +(r.penalty ?? 0) - +(r.penalty_paid ?? 0)) * 100), 0) / 100
+
+function SavingsPage({ can, me }: { can: (p: string) => boolean; me: string }) {
+  const [n, setN] = useState(0), [q, setQ] = useState(''), [open, setOpen] = useState(''), [type, setType] = useState(''), [adding, setAdding] = useState(false), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
+  const a = useRows('savings_accounts', '*,savings_products(name),customers(*)', n), b = useRows('account_balances', '*', n), t = useRows('financial_transactions', '*', n)
+  const customers = useRows('customers', 'id,full_name,phone,approval'), types = useRows('savings_products', '*')
+  const balance = (id: string) => +(b.rows.find(r => r.account_id === id)?.balance ?? 0)
+  const chosen = a.rows.find(r => r.id === open)
+  if (chosen) {
+    const history = t.rows.filter(r => r.account_id === chosen.id)
+    return <div className="space-y-3"><button className="py-2 text-forest underline" onClick={() => { setOpen(''); setType(''); setMsg(''); setN(n + 1) }}>Back to all accounts</button>
+      <section className="rounded-3xl bg-forest p-5 text-white"><b className="block text-lg">{chosen.customers?.full_name}</b><small className="text-emerald-100">{chosen.savings_products?.name}, {chosen.account_number}</small><b className="mt-2 block text-3xl text-gold">{b.loading ? '…' : money(balance(chosen.id))}</b></section>
+      <div className="grid grid-cols-2 gap-3">{([['deposit', 'Deposit', can('savings.deposit')], ['withdrawal', 'Withdraw', can('savings.withdraw')]] as [string, string, boolean][]).filter(x => x[2]).map(([k, label]) => <button key={k} aria-pressed={k === type} className={k === type ? 'btn' : 'rounded-xl border border-forest bg-white py-3 font-semibold text-forest'} onClick={() => setType(k === type ? '' : k)}>{label}</button>)}</div>
+      {type && <Transactions key={type + chosen.id} can={can} start={type} only={chosen.customer_id} account={chosen.id} onDone={() => setN(x => x + 1)} />}
+      <section className="card"><h2 className="font-bold text-forest">Recent activity</h2><State s={{ ...t, rows: history }} empty="No transactions yet." />
+        {history.slice(0, 10).map(r => <div className="row last:border-0" key={r.id}><span className="capitalize">{r.reversal_of ? 'Reversal' : r.txn_type}{r.status !== 'posted' && `, ${r.status}`}<small className="block text-gray-500">{new Date(r.created_at).toLocaleDateString('en-GH', { dateStyle: 'medium' })}</small></span><b>{money(r.amount)}</b></div>)}</section>
+    </div>
+  }
+  const list = a.rows.filter(r => `${r.customers?.full_name} ${r.customers?.phone} ${r.account_number}`.toLowerCase().includes(q.trim().toLowerCase())).sort((x, y) => String(x.customers?.full_name).localeCompare(String(y.customers?.full_name)))
+  return <div className="space-y-3">
+    <section className="rounded-3xl bg-forest p-5 text-white"><p className="text-sm text-emerald-100">Total savings</p><b className="block text-3xl text-gold">{a.loading || b.loading ? '…' : money(a.rows.reduce((sum, r) => sum + Math.round(balance(r.id) * 100), 0) / 100)}</b><small className="text-emerald-100">{a.rows.length} account{a.rows.length === 1 ? '' : 's'}</small></section>
+    {(can('customers.register') || can('savings.withdraw')) && (adding
+      ? <form className="card space-y-2" onSubmit={async e => { const v = values(e); setBusy(true); const { data, error } = await db.rpc('open_savings_account', { p_customer: v.customer, p_product: v.product }); setBusy(false); setMsg(error?.message ?? ''); if (!error) { setAdding(false); setN(n + 1); setOpen(data.id) } }}>
+          <select name="customer" aria-label="Customer" required defaultValue=""><option value="">Choose a customer</option>{customers.rows.filter(c => c.approval === 'approved').map(c => <option key={c.id} value={c.id}>{c.full_name} ({c.phone})</option>)}</select>
+          <select name="product" aria-label="Account type" required>{types.rows.filter(p => p.is_active).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+          <button className="btn w-full" disabled={busy}>Open account</button><button type="button" className="w-full py-2 text-gray-500" onClick={() => setAdding(false)}>Cancel</button></form>
+      : <button className="btn w-full" onClick={() => setAdding(true)}>New savings account</button>)}
+    <p role="alert" className="text-red-700">{msg}</p>
+    <input placeholder="Search name, phone or account number" aria-label="Search savings accounts" value={q} onChange={e => setQ(e.target.value)} />
+    <section className="card"><State s={{ ...a, rows: list }} empty="No savings accounts found." />
+      {list.map(r => <button key={r.id} className="row w-full text-left last:border-0" onClick={() => { setOpen(r.id); scrollTo(0, 0) }}><span className="min-w-0 flex-1">{r.customers?.full_name}<small className="block text-gray-500">{r.savings_products?.name}, {r.account_number}</small></span><b>{b.loading ? '…' : money(balance(r.id))}</b></button>)}</section>
+  </div>
+}
 
 function Profile({ c, can, me }: { c: any; can: (p: string) => boolean; me: string }) {
   const [n, setN] = useState(0), [view, setView] = useState('History'), [picked, setPicked] = useState(''), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
@@ -270,7 +371,7 @@ function StaffHome({ can, roles, go, me, signOut }: { can: (p: string) => boolea
   const open = s.rows.find(r => r.staff_id === me && !r.closed_at)
   const m = (v: unknown) => d ? money(Number(v)) : err ? '—' : '…'
   const time = (d: string) => new Date(d).toLocaleString('en-GH', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
-  const actions = ([['Accounting', 'Collect offline', can('savings.deposit'), () => go('Offline')], ['Customers', 'Register customer', can('customers.register'), () => go('Customers', 'new')], ['Deposit', 'Deposit', can('savings.deposit'), () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', can('savings.withdraw'), () => go('Transactions', 'withdrawal')], ['Customers', can('loans.repay') ? 'My customers and loan repayments' : 'Customers', can('customers.view') || can('customers.view_assigned') || can('customers.register'), () => go('Customers')]] as [string, string, boolean, () => void][]).filter(x => x[2])
+  const actions = ([['Deposit', 'Deposit', can('savings.deposit'), () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', can('savings.withdraw'), () => go('Transactions', 'withdrawal')]] as [string, string, boolean, () => void][]).filter(x => x[2])
   return <div>
     <header className="flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-4 text-white md:rounded-t-2xl"><Avatar name={name} />
       <p className="flex-1 leading-tight"><b className="block">{name}</b><small className="text-emerald-100 capitalize">{roles.join(', ').replaceAll('_', ' ')}</small></p>
@@ -282,7 +383,7 @@ function StaffHome({ can, roles, go, me, signOut }: { can: (p: string) => boolea
         {!s.loading && !s.error && <><p className="mt-1 text-sm">{open ? `Since ${time(open.opened_at)} with ${money(open.opening_cash)}.` : 'Ask your manager, administrator or super admin to open it before you handle cash.'}</p>
           {(open || can('sessions.open')) && <button className="btn mt-3 w-full" onClick={() => go('Teller')}>{open ? 'Count cash and close' : 'Open a cash session'}</button>}</>}
       </section>}
-      <div className="grid grid-cols-2 gap-3">{actions.map(([icon, label, , act]) => <button key={label} onClick={act} className={`flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl p-3 font-bold ${icon === 'Customers' ? 'col-span-2 !min-h-14 border border-forest bg-white text-forest' : 'bg-forest text-white'}`}><span className={icon === 'Customers' ? 'hidden' : 'text-gold'}><Icon n={icon} /></span>{label}</button>)}</div>
+      {actions.length > 0 && <div className="grid grid-cols-2 gap-3">{actions.map(([icon, label, , act]) => <button key={label} onClick={act} className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl bg-forest p-3 font-bold text-white"><span className="text-gold"><Icon n={icon} /></span>{label}</button>)}</div>}
       {(can('sessions.open') || can('audit.view') || can('accounting.manage')) && <Shortcuts can={can} go={go} />}
       <section className="grid grid-cols-2 gap-2"><div className="card !p-3"><p className="text-xs text-gray-500">My customers</p><b className="text-lg text-forest">{d ? d.customers : '…'}</b></div><div className="card !p-3"><p className="text-xs text-gray-500">Their savings</p><b className="text-lg text-forest tabular-nums">{m(d?.savings)}</b></div></section>
       <div className="flex rounded-full bg-gray-200 p-1 text-sm">{['Today', '7 days', 'This month', 'All time'].map(v => <button key={v} aria-pressed={v === period} onClick={() => setPeriod(v)} className={`min-h-11 flex-1 rounded-full ${v === period ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{v}</button>)}</div>
@@ -308,7 +409,7 @@ function Dashboard({ can, go, me, signOut }: { can: (p: string) => boolean; go: 
   const m = (v: unknown) => d ? money(Number(v)) : '…', num = (v: unknown) => d ? String(v) : '…'
   const p = d?.periods[period], max = Math.max(1, ...(d?.days ?? []).flatMap((x: any) => [+x.deposits, +x.withdrawals]))
   const Stat = ({ label, value }: { label: string; value: string }) => <div className="card !p-3"><p className="text-xs text-gray-500">{label}</p><p className="mt-1 text-lg font-bold text-forest tabular-nums">{value}</p></div>
-  const tasks: [string, number, string][] = [['Transactions awaiting approval', d?.pending_txns, 'Approvals'], ['Loan applications pending', d?.pending_loans, 'Customers'], ['Overdue instalments', d?.overdue, 'Customers']]
+  const tasks: [string, number, string][] = [['Transactions awaiting approval', d?.pending_txns, 'Approvals'], ['Loan applications pending', d?.pending_loans, 'Loans'], ['Overdue instalments', d?.overdue, 'Loans']]
   return <div>
     <header className="flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-3 text-white">
       <img src={logo} alt="Samcious Susu" className="h-11 rounded-md bg-white p-1" />
@@ -489,7 +590,7 @@ function Customers({ can, me, start }: { can: (p: string) => boolean; me: string
 
 const kindOf = (rows: any[], id: string) => rows.find(r => r.id === id)?.savings_products?.name ?? 'Savings'
 
-function Transactions({ can, start, only, onDone }: { can: (p: string) => boolean; start?: string; only?: string; onDone?: () => void }) {
+function Transactions({ can, start, only, onDone, account }: { can: (p: string) => boolean; start?: string; only?: string; onDone?: () => void; account?: string }) {
   const [n, setN] = useState(0), [key, setKey] = useState(() => crypto.randomUUID()), [msg, setMsg] = useState<{ text: string; bad?: boolean }>(), [busy, setBusy] = useState(false), [who, setWho] = useState(only ?? '')
   const [limit, setLimit] = useState(50), [reverseError, setReverseError] = useState('')
   const [type, setType] = useState(start === 'withdrawal' || !can('savings.deposit') ? 'withdrawal' : 'deposit'), [filter, setFilter] = useState('All'), [shown, setShown] = useState<any>()
@@ -526,7 +627,7 @@ function Transactions({ can, start, only, onDone }: { can: (p: string) => boolea
       if (!error) { form.reset(); setWho(only ?? ''); setKey(crypto.randomUUID()); setN(n + 1); onDone?.() } }}>
       {!only && can('savings.deposit') && can('savings.withdraw') && <div className="flex rounded-full bg-gray-100 p-1">{['deposit', 'withdrawal'].map(k => <button type="button" key={k} aria-pressed={k === type} onClick={() => { setType(k); setKey(crypto.randomUUID()); setMsg(undefined) }} className={`min-h-11 flex-1 rounded-full capitalize ${k === type ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{k}</button>)}</div>}
       {only ? <input type="hidden" name="customer" value={only} /> : <label className="block text-sm font-medium text-gray-700">Customer<select name="customer" required value={who} onChange={e => setWho(e.target.value)}><option value="">Choose a customer</option>{c.rows.filter(r => r.approval === 'approved').map(r => <option key={r.id} value={r.id}>{r.full_name} ({r.phone})</option>)}</select></label>}
-      <label className="block text-sm font-medium text-gray-700">Savings account<select name="account" key={who} required disabled={!who}>{accts.rows.filter(r => r.customer_id === who).map(r => <option key={r.account_id} value={r.account_id}>{kindOf(kinds.rows, r.account_id)} {r.account_number}: {money(r.balance)}</option>)}</select></label>
+      <label className="block text-sm font-medium text-gray-700">Savings account<select name="account" key={who + accts.rows.length} defaultValue={account} required disabled={!who}>{accts.rows.filter(r => r.customer_id === who).map(r => <option key={r.account_id} value={r.account_id}>{kindOf(kinds.rows, r.account_id)} {r.account_number}: {money(r.balance)}</option>)}</select></label>
       <label className="block text-sm font-medium text-gray-700">Amount (GH₵)<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="0.00" className="text-2xl font-bold tabular-nums" required /></label>
       <button className="btn w-full" disabled={busy}>{busy ? 'Recording…' : `Record ${word}`}</button>
       {msg && <p role="status" className={`rounded-lg p-3 ${msg.bad ? 'bg-red-50 text-red-800' : 'bg-mint text-forest'}`}>{msg.text}</p>}</form>}
@@ -905,7 +1006,7 @@ function Settings({ isSuper }: { isSuper: boolean }) {
 function More({ can, go }: { can: (p: string) => boolean; go: (t: string) => void }) {
   const groups: [string, [string, string, string, boolean][]][] = [
     ['My account', [['Profile', 'Customers', 'My profile and password', true]]],
-    ['Operations', [['Teller', 'Teller', 'Cash sessions', can('savings.deposit') || can('savings.withdraw') || can('loans.repay') || can('sessions.open')], ['Field', 'Field', 'Areas and field collections', can('savings.deposit') || can('workers.assign') || can('areas.manage')]]],
+    ['Operations', [['Transactions', 'Transactions', 'Transactions and receipts', ['savings.deposit', 'savings.withdraw', 'savings.view', 'transactions.view'].some(can)], ['Teller', 'Teller', 'Cash sessions', can('savings.deposit') || can('savings.withdraw') || can('loans.repay') || can('sessions.open')], ['Field', 'Field', 'Areas and field collections', can('savings.deposit') || can('workers.assign') || can('areas.manage')]]],
     ['Finance', [['Accounting', 'Accounting', 'Accounting and reports', can('accounting.manage') || can('expenses.manage') || can('reports.generate')]]],
     ['Administration', [['Staff', 'Staff', 'Staff management', can('staff.manage')], ['Activity', 'Eye', 'Activity log', can('audit.view')], ['Offline', 'Deposit', 'Offline collections', can('savings.deposit')], ['Settings', 'More', 'Settings: loan types and fees', can('settings.manage')]]]]
   return <div className="space-y-4">{groups.map(([title, items]) => items.some(i => i[3]) && <section key={title}><h2 className="mb-1 px-1 text-sm font-semibold text-gray-500">{title}</h2>
@@ -936,19 +1037,20 @@ function App() {
   if (!access.roles.length && !access.permissions.length) return <div className="p-6">Your account has no active access. Ask your administrator. {out}</div>
   const tabs = ['Home',
     (can('customers.view') || can('customers.view_assigned') || can('customers.register')) && 'Customers',
-    (can('savings.deposit') || can('savings.withdraw') || can('savings.view') || can('transactions.view')) && 'Transactions',
+    ['savings.deposit', 'savings.withdraw', 'savings.view', 'transactions.view'].some(can) && 'Savings',
+    ['loans.create', 'loans.approve', 'loans.disburse', 'loans.repay', 'transactions.view'].some(can) && 'Loans',
     (can('transactions.approve') || can('customers.approve')) && 'Approvals', 'More'].filter(Boolean) as string[]
   return <div className="min-h-screen bg-stone-50 md:flex">
     {tab !== 'Home' && <header className="flex items-center gap-3 bg-forest px-4 py-4 text-white md:hidden"><img src={logo} alt="" className="h-10 rounded-md bg-white p-1" /><b className="text-lg">{tab}</b></header>}
     <nav className="fixed inset-x-0 bottom-0 z-10 flex border-t border-gray-200 bg-white pb-[env(safe-area-inset-bottom)] md:static md:w-60 md:shrink-0 md:flex-col md:gap-1 md:border-0 md:bg-forest md:p-3 md:text-white">
       <b className="hidden px-3 py-4 text-lg md:block">Samcious Susu</b>
-      {tabs.map(x => <button key={x} onClick={() => { setStart(undefined); setTab(x) }} aria-current={x === tab ? 'page' : undefined} className={`flex min-h-14 flex-1 flex-col items-center justify-center gap-1 rounded-lg text-[11px] md:flex-none md:flex-row md:justify-start md:gap-3 md:px-3 md:text-base ${x === tab ? 'font-bold text-forest md:bg-gold' : 'text-gray-500 md:text-white'}`}><span className={x === 'Transactions' ? '-mt-8 grid h-14 w-14 place-items-center rounded-full border-4 border-white bg-forest text-gold shadow-lg md:m-0 md:h-6 md:w-6 md:border-0 md:bg-transparent md:text-inherit md:shadow-none' : ''}><Icon n={x} /></span>{x}</button>)}
+      {tabs.map(x => <button key={x} onClick={() => { setStart(undefined); setTab(x) }} aria-current={x === tab ? 'page' : undefined} className={`flex min-h-14 flex-1 flex-col items-center justify-center gap-1 rounded-lg text-[11px] md:flex-none md:flex-row md:justify-start md:gap-3 md:px-3 md:text-base ${x === tab ? 'font-bold text-forest md:bg-gold' : 'text-gray-500 md:text-white'}`}><span><Icon n={x} /></span>{x}</button>)}
       <span className="hidden md:block">{out}</span></nav>
     <main className="mx-auto w-full max-w-2xl pb-28 md:p-4">
       {tab === 'Home' && (can('reports.generate') || access.roles.includes('super_admin')) ? <Dashboard can={can} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : tab === 'Home' ? <StaffHome can={can} roles={access.roles} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
-        : <div className="p-4">{['Profile', 'Teller', 'Field', 'Accounting', 'Staff', 'Activity', 'Settings', 'Offline'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
-          {tab === 'Customers' && <Customers can={can} me={user} start={start} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <div className="space-y-4">{can('customers.approve') && <CustomerApprovals me={user} />}{can('transactions.approve') && <section><h2 className="font-bold text-forest">Transactions</h2><Approvals me={user} /></section>}</div>}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} can={can} />}{tab === 'Activity' && <Activity />}{tab === 'Offline' && <Collect me={user} name={saved?.name ?? 'Staff'} />}{tab === 'Settings' && <Settings isSuper={access.roles.includes('super_admin')} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
+        : <div className="p-4">{['Transactions', 'Profile', 'Teller', 'Field', 'Accounting', 'Staff', 'Activity', 'Settings', 'Offline'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
+          {tab === 'Customers' && <Customers can={can} me={user} start={start} />}{tab === 'Loans' && <LoansPage can={can} me={user} />}{tab === 'Savings' && <SavingsPage can={can} me={user} />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <div className="space-y-4">{can('customers.approve') && <CustomerApprovals me={user} />}{can('transactions.approve') && <section><h2 className="font-bold text-forest">Transactions</h2><Approvals me={user} /></section>}</div>}{tab === 'Staff' && <Staff />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} can={can} />}{tab === 'Activity' && <Activity />}{tab === 'Offline' && <Collect me={user} name={saved?.name ?? 'Staff'} />}{tab === 'Settings' && <Settings isSuper={access.roles.includes('super_admin')} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
     </main>
   </div>
 }
