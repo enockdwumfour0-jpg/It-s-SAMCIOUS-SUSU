@@ -140,7 +140,7 @@ function Loans({ c, can, me, loans, schedule, reload, n }: { c: any; can: (p: st
             <button className="flex-1 text-red-700" disabled={busy} onClick={() => confirm('Reject this loan?') && run(() => db.rpc('decide_loan', { p_id: l.id, p_approve: false }), 'Loan rejected')}>Reject</button></div>)}
         {['pending', 'approved'].includes(l.status) && (l.created_by === me || can('loans.self_approve')) && <button className="w-full py-2 text-red-700 underline" disabled={busy} onClick={() => confirm('Cancel this loan application?') && run(() => db.rpc('cancel_loan', { p_id: l.id }), 'Loan application cancelled')}>Cancel application</button>}
         {l.status === 'approved' && can('loans.disburse') && <button className="btn w-full" disabled={busy} onClick={() => confirm(`Pay out ${money(l.approved)}, less any fees?`) && run(() => db.rpc('disburse_loan', { p_id: l.id }), 'Loan paid out')}>Pay out loan</button>}
-        {l.status === 'disbursed' && can('loans.repay') && <form className="flex gap-2" onChange={() => setKey(crypto.randomUUID())} onSubmit={async e => { const form = e.currentTarget, v = values(e); if (!confirm(`Record repayment of ${money(+v.amount)}?`)) return; if (await run(() => db.rpc('record_repayment', { p_loan: l.id, p_amount: v.amount, p_key: key, p_account: v.account }), 'Repayment recorded')) form.reset() }}>
+        {l.status === 'disbursed' && can('loans.repay') && <form className="flex gap-2" onChange={() => setKey(crypto.randomUUID())} onSubmit={async e => { const form = e.currentTarget, v = values(e); if (!confirm(`Record repayment of ${money(+v.amount)}?`)) return; if (await run(() => db.rpc('record_repayment', { p_loan: l.id, p_amount: v.amount, p_key: key }), 'Repayment recorded')) form.reset() }}>
           <input name="amount" type="number" step="0.01" min="0.01" placeholder="Amount (GH₵)" aria-label="Repayment amount" required /><button className="btn" disabled={busy}>Repay</button></form>}
       </div> })}
     {!loans.length && <p className="text-gray-500">No loans yet.</p>}
@@ -367,7 +367,7 @@ function Transactions({ can, start }: { can: (p: string) => boolean; start?: str
       const form = e.currentTarget, v = values(e)
       if (!confirm(`Record ${v.type} of ${money(+v.amount)}?`)) return
       setBusy(true)
-      const { data, error } = await db.rpc('record_transaction', { p_type: v.type, p_customer: v.customer, p_amount: v.amount, p_key: key })
+      const { data, error } = await db.rpc('record_transaction', { p_type: v.type, p_customer: v.customer, p_amount: v.amount, p_key: key, p_account: v.account })
       setBusy(false); setMsg(error?.message ?? `${data.reference}: ${data.status}`)
       if (!error) { form.reset(); setWho(''); setKey(crypto.randomUUID()); setN(n + 1) } }}>
       <select name="type" defaultValue={start}>{can('savings.deposit') && <option value="deposit">Deposit</option>}{can('savings.withdraw') && <option value="withdrawal">Withdrawal</option>}</select>
@@ -394,25 +394,35 @@ function Approvals({ me }: { me: string }) {
 function Staff() {
   const [n, setN] = useState(0), [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
-  const staff = useRows('staff_profiles', '*', n), roles = useRows('roles'), links = useRows('staff_roles', '*', n)
+  const staff = useRows('staff_profiles', '*', n), roles = useRows('roles'), links = useRows('staff_roles', '*', n), areas = useRows('collection_areas', '*')
   const toggle = async (staff_id: string, role_key: string, on: boolean) => {
     const r = on ? await db.from('staff_roles').insert({ staff_id, role_key }).select() : await db.from('staff_roles').delete().match({ staff_id, role_key }).select()
     setMsg(r.error?.message ?? (r.data?.length ? 'Roles saved' : 'You are not allowed to change that role')); setN(n + 1)
   }
   return <div className="space-y-3">
     <form className="card space-y-2" onSubmit={async e => {
-      const form = e.currentTarget, v = values(e)
+      const form = e.currentTarget, v = values(e), picks = new FormData(form), chosen = picks.getAll('role').map(String), chosenAreas = picks.getAll('area').map(String)
+      if (!chosen.length) return setMsg('Tick at least one role.')
+      if (chosen.includes('super_admin') && !confirm(`Give ${v.full_name} full super admin control?`)) return
       setBusy(true); setMsg('')
-      const { error } = await db.functions.invoke('create-staff', { body: v })
+      const { data, error } = await db.functions.invoke('create-staff', { body: v })
       const detail = error ? (await (error as any).context?.json?.().catch(() => null))?.error ?? error.message : ''
-      setBusy(false); setMsg(detail || 'Staff member added. Now tick their roles below.')
-      if (!error) { form.reset(); setN(n + 1) } }}>
+      if (error) { setBusy(false); return setMsg(detail) }
+      const failed: string[] = []
+      if ((await db.from('staff_roles').insert(chosen.map(role_key => ({ staff_id: data.id, role_key })))).error) failed.push('roles')
+      if (chosenAreas.length && (await db.from('staff_area_assignments').insert(chosenAreas.map(area_id => ({ staff_id: data.id, area_id })))).error) failed.push('areas')
+      setBusy(false); setMsg(failed.length ? `Staff member added, but their ${failed.join(' and ')} did not save. Do not add them again.` : 'Staff member added.')
+      form.reset(); setN(n + 1) }}>
       <h3 className="font-bold text-forest">Add staff member</h3>
       <input name="full_name" aria-label="Full name" placeholder="Full name" required minLength={3} />
       <input name="email" type="email" aria-label="Email" placeholder="Email" required autoComplete="off" />
       <input name="phone" type="tel" aria-label="Phone" placeholder="Phone, 0241234567" required pattern="0[0-9]{9}" />
       <input name="national_id" aria-label="Ghana Card number" placeholder="GHA-123456789-0" required pattern="GHA-[0-9]{9}-[0-9]" onInput={e => { e.currentTarget.value = cardFormat(e.currentTarget.value) }} />
       <input name="password" type="password" aria-label="Temporary password" placeholder="Temporary password (10+ characters)" required minLength={10} autoComplete="new-password" />
+      <fieldset><legend className="font-semibold">Roles <span className="text-red-700">*</span></legend>
+        {roles.rows.map(r => <label key={r.key} className="mr-4 inline-flex gap-2 py-2"><input type="checkbox" className="!w-auto" name="role" value={r.key} />{r.name}</label>)}</fieldset>
+      {areas.rows.some(a => a.is_active) && <fieldset><legend className="font-semibold">Collection areas</legend>
+        {areas.rows.filter(a => a.is_active).map(a => <label key={a.id} className="mr-4 inline-flex gap-2 py-2"><input type="checkbox" className="!w-auto" name="area" value={a.id} />{a.name}</label>)}</fieldset>}
       <button className="btn w-full" disabled={busy}>{busy ? 'Adding…' : 'Add staff member'}</button>
     </form>
     <p role="status" className="text-forest">{msg}</p><State s={staff} empty="No staff yet." />
