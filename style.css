@@ -11,3 +11,14 @@ input:focus, select:focus, button:focus-visible { @apply outline-2 outline-offse
 .row { @apply flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 py-3 }
 .card { @apply rounded-2xl border border-gray-200 bg-white p-4 shadow-sm }
 @media print { body * { visibility: hidden } #receipt, #receipt * { visibility: visible } #receipt { position: absolute; inset: 0 0 auto; border: 0; box-shadow: none } }
+/* mouse-driven wide screens only, so phones and tablets stay as they are */
+@media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
+  .app-nav { position: sticky; top: 0; align-self: flex-start; height: 100vh; overflow-y: auto }
+  .app-main { max-width: 68rem; padding: 1.5rem 2rem }
+  .app-main form { max-width: 44rem }
+  .more { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 1rem }
+  .more > * { margin: 0 !important }
+  .login { justify-content: center; align-items: center }
+  .login > div { width: 100%; max-width: 28rem; flex: none }
+  .login > div:last-child { border-radius: 1.5rem }
+}
