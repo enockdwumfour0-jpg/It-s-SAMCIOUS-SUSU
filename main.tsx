@@ -913,6 +913,21 @@ function Staff({ me, isSuper, can }: { me: string; isSuper: boolean; can: (p: st
   </div>
 }
 
+// important notes: pops up once a day on each phone, and can be opened again from the link
+function Notes({ id, title, notes }: { id: string; title: string; notes: string[] }) {
+  const key = 'notes:' + id, today = () => new Date().toISOString().slice(0, 10)
+  const [open, setOpen] = useState(() => localStorage.getItem(key) !== today())
+  return <>
+    <button type="button" className="block w-full text-right text-sm text-forest underline" onClick={() => setOpen(true)}>Important notes</button>
+    {open && <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/60 p-4">
+      <div className="w-full max-w-sm rounded-2xl border-t-4 border-gold bg-white p-5 text-left">
+        <h2 className="text-lg font-bold text-forest">{title}</h2>
+        <ul className="my-3 list-disc space-y-2 pl-5 text-gray-700">{notes.map(x => <li key={x}>{x}</li>)}</ul>
+        <button type="button" autoFocus className="btn w-full" onClick={() => { localStorage.setItem(key, today()); setOpen(false) }}>I understand</button>
+      </div></div>}
+  </>
+}
+
 function Collect({ me, name, savings, repay }: { me: string; name: string; savings: boolean; repay: boolean }) {
   const online = useOnline(), items = useQueue(me)
   const [copy, setCopy] = useState<any>(), [who, setWho] = useState(''), [msg, setMsg] = useState(''), [shown, setShown] = useState<Item>(), [picked, setKind] = useState('savings')
@@ -932,6 +947,7 @@ function Collect({ me, name, savings, repay }: { me: string; name: string; savin
   const total = (list: Item[]) => list.reduce((sum, i) => sum + Math.round(i.amount * 100), 0) / 100
   const failed = items.filter(i => i.status === 'review').length, last = localStorage.getItem('synced:' + me)
   return <div className="space-y-3">
+    <Notes id="offline" title="Before you collect offline" notes={['Check that the date on this phone is correct. It decides which day the money counts for.', 'A saved collection is sent when there is internet. Do not record it again in your cash session.', 'If a collection needs attention, keep the money and tell your manager.', 'Send all collections before you close your session.']} />
     <p className={`rounded-lg p-3 ${online ? 'bg-mint text-forest' : 'bg-amber-100 text-amber-900'}`}>{online ? 'Online.' : 'Offline. Collections are saved on this phone and sent when the connection returns.'} {waiting.length > 0 && `${waiting.length} not yet accepted by the office.`}</p>
     <form className="card space-y-3" onSubmit={async e => {
       const form = e.currentTarget, v = values(e), c = copy.customers.find((x: any) => x.id === v.customer), a = copy.accounts.find((x: any) => x.account_id === v.account), l = loans.find((x: any) => x.id === v.loan), amount = Math.round(+v.amount * 100) / 100
@@ -1017,7 +1033,10 @@ function Teller({ me, can, field }: { me: string; can: (p: string) => boolean; f
   const tabs = [handles && 'My day', manager && 'Team', 'History'].filter(Boolean) as string[]
   const [tab, setTab] = useState(tabs[0]), [n, setN] = useState(0), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false), [shown, setShown] = useState(''), [closing, setClosing] = useState(false), [day, setDay] = useState(today), [totals, setTotals] = useState<Record<string, any>>()
   const s = useRows('teller_sessions', '*', n), staff = useRows('staff_profiles', 'id,full_name')
-  useEffect(() => { db.rpc('session_totals', { p_from: day, p_to: day }).then(({ data, error }) => { if (error) return setMsg(error.message); setTotals(Object.fromEntries((data ?? []).map((r: any) => [r.session_id, r]))) }) }, [day, n])
+  const items = useQueue(me), online = useOnline()
+  const unsent = items.filter(i => i.status === 'waiting'), rejected = items.filter(i => i.status === 'review'), arrived = items.length - unsent.length - rejected.length
+  useEffect(() => { syncNow(me).catch(() => {}) }, [me, online])
+  useEffect(() => { db.rpc('session_totals', { p_from: day, p_to: day }).then(({ data, error }) => { if (error) return setMsg(error.message); setTotals(Object.fromEntries((data ?? []).map((r: any) => [r.session_id, r]))) }) }, [day, n, arrived])
   const open = s.rows.find(r => r.staff_id === me && !r.closed_at)
   const newest = (a: any, b: any) => b.opened_at.localeCompare(a.opened_at)
   const onDay = s.rows.filter(r => r.opened_at.slice(0, 10) === day).sort(newest)
@@ -1060,6 +1079,10 @@ function Teller({ me, can, field }: { me: string; can: (p: string) => boolean; f
     <p role="status" className="text-forest">{msg}</p>
 
     {tab === 'My day' && !s.loading && !s.error && <>
+      <Notes id="cash" title="Before you start" notes={[field ? 'Count all your cash first. The total collected cannot be changed after you save it.' : 'Count your cash first. The opening amount cannot be changed after you save it.', 'Record each customer once. Do not type in offline collections again.', 'Check that the date on this phone is correct.', 'Close your session, then hand the cash to your manager.']} />
+      {unsent.length > 0 && <div className="rounded-lg bg-amber-100 p-3 text-amber-900"><b>{money(sumOf(unsent, i => i.amount))} waiting to send</b> ({unsent.length} offline). It is added once sent. Do not record it again.
+        <button className="btn mt-2 w-full" disabled={!online} onClick={() => syncNow(me)}>{online ? 'Send now' : 'No internet'}</button></div>}
+      {rejected.length > 0 && <p className="rounded-lg bg-red-100 p-3 text-red-800"><b>{money(sumOf(rejected, i => i.amount))} was not accepted</b> ({rejected.length} offline). Check Field collections and tell your manager.</p>}
       {!open && <form className="card space-y-3" onSubmit={async e => { const v = values(e); if (confirm(field ? declareText(v.cash) : `Open your cash for today with ${money(+v.cash)}?`)) run('open_my_session', { p_cash: v.cash }, 'Session opened.') }}>
         {head(field ? 'How much did you collect today?' : 'How much cash are you starting with?')}
         {amount('cash', field ? 'Total cash collected' : 'Opening cash')}
@@ -1075,7 +1098,7 @@ function Teller({ me, can, field }: { me: string; can: (p: string) => boolean; f
         </section>
         {totals && open.declared_cash != null && <Gap declared={+open.declared_cash} recorded={got(open)} open />}
         {can('savings.deposit') && <Contribution onSaved={() => setN(x => x + 1)} />}
-        <details className="card"><summary className="font-bold text-forest">Today’s entries</summary><SessionHistory key={open.id} session={open} dep={n} /></details>
+        <details className="card"><summary className="font-bold text-forest">Today’s entries</summary><SessionHistory key={open.id} session={open} dep={n + arrived} /></details>
         {!closing ? <button className="w-full rounded-xl border-2 border-forest py-3 font-bold text-forest" onClick={() => setClosing(true)}>Close my day</button>
         : <form className="card space-y-3" onSubmit={async e => { const v = values(e); if ((await queued(me)).some(i => i.status !== 'sent')) return setMsg('Send or sort out your offline collections before closing.'); if (confirm(`Close with ${money(+v.cash)} counted? This cannot be changed.`) && await run('close_teller_session', { p_counted: v.cash, p_note: v.note || null }, 'Closed. Hand the cash to your manager.')) setClosing(false) }}>
           {head('Count your cash')}{amount('cash', 'Cash counted')}
