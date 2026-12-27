@@ -120,7 +120,7 @@ const Avatar = ({ name }: { name: string }) => <span className="grid h-11 w-11 s
 const fields: [string, string, string?][] = [['customer_code', 'Customer ID'], ['full_name', 'Full name'], ['date_of_birth', 'Date of birth', 'date'], ['gender', 'Gender'], ['id_type', 'ID type'], ['id_number', 'ID number'], ['phone', 'Phone', 'tel'], ['alt_phone', 'Alternative phone', 'tel'], ['residential_address', 'Residential address'], ['digital_address', 'Digital address'], ['occupation', 'Occupation'], ['employer', 'Employer or business'], ['next_of_kin', 'Next of kin'], ['next_of_kin_phone', 'Next of kin phone', 'tel'], ['status', 'Status']]
 const choices: Record<string, string[]> = { gender: ['Female', 'Male'], id_type: ['Ghana Card', 'Passport', 'Voter ID', "Driver's licence"], status: ['active', 'inactive'] }
 const sections: [string, string[]][] = [['Identity', ['customer_code', 'full_name', 'date_of_birth', 'gender', 'id_type', 'id_number']], ['Contact and address', ['phone', 'alt_phone', 'residential_address', 'digital_address']], ['Work and next of kin', ['occupation', 'employer', 'next_of_kin', 'next_of_kin_phone', 'status']]]
-const required = ['full_name', 'phone', 'residential_address', 'digital_address', 'id_type', 'id_number']
+const required = ['full_name', 'phone', 'residential_address', 'digital_address']
 const phoneRule = { pattern: '0[0-9]{9}', maxLength: 10, inputMode: 'numeric' as const, placeholder: '0241234567', title: '10 digits starting with 0' }
 const rules: Record<string, Record<string, any>> = {
   customer_code: { pattern: '[A-Za-z0-9\\-]{3,20}', placeholder: 'Leave blank to generate', title: '3 to 20 letters, numbers or hyphens' },
@@ -135,6 +135,7 @@ function CustomerForm({ initial, onSaved, onCancel }: { initial?: any; onSaved: 
   const info = Object.fromEntries(fields.map(f => [f[0], f]))
   return <form className="space-y-3" onSubmit={async e => {
     const v: Record<string, string | null> = Object.fromEntries(Object.entries(values(e)).map(([k, x]) => [k, x.trim() || null]))
+    if (!v.id_number) v.id_type = null
     if (initial) delete v.customer_code
     setBusy(true); setMsg('')
     const r = initial ? await db.from('customers').update(v).eq('id', initial.id).select('id') : await db.from('customers').insert(v).select('id')
@@ -371,7 +372,7 @@ function Profile({ c, can, me }: { c: any; can: (p: string) => boolean; me: stri
     </section>
     <div className="flex rounded-full bg-gray-200 p-1">{['History', 'Savings', 'Loans', 'Details', 'Files'].map(v => <button key={v} aria-pressed={v === view} onClick={() => setView(v)} className={`min-h-11 flex-1 rounded-full ${v === view ? 'bg-forest text-white' : 'text-gray-500'}`}>{v}</button>)}</div>
     {view === 'Files' && <Documents c={c} can={can} />}
-    {view === 'History' && <History c={c} accounts={accounts} />}
+    {view === 'History' && <CashHistory c={c} accounts={accounts} />}
     {view === 'Savings' && <section>
       {accounts.map(r => <button key={r.account_id} aria-pressed={r === chosen} onClick={() => setPicked(r.account_id)} className={`card mb-2 flex w-full justify-between text-left ${r === chosen ? '!border-forest !bg-mint' : ''}`}><span className="font-semibold">{kindOf(kinds.rows, r.account_id)}<small className="block font-normal text-gray-500">{r.account_number}</small></span><b>{money(r.balance)}</b></button>)}
       {(can('customers.register') || can('savings.withdraw')) && <form className="my-3 flex gap-2" onSubmit={async e => { const v = values(e); if (!confirm('Open a new savings account?')) return; setBusy(true); const { data, error } = await db.rpc('open_savings_account', { p_customer: c.id, p_product: v.product }); setBusy(false); setMsg(error?.message ?? `Account ${data.account_number} opened`); if (!error) { setPicked(data.id); setN(n + 1) } }}>
@@ -413,8 +414,8 @@ function StaffHome({ can, roles, go, me, signOut, tools }: { tools: ReactNode; c
     <div className="dash space-y-4 p-4">
       {cash && <section className={`rounded-2xl border-2 p-4 ${open ? 'border-forest bg-mint' : 'border-gold bg-amber-50'}`}>
         <h2 className="text-lg font-bold text-forest">{s.loading ? 'Checking your cash session…' : s.error ? 'Could not check your cash session' : open ? 'Cash session open' : 'Cash session not open'}</h2>
-        {!s.loading && !s.error && <><p className="mt-1 text-sm">{open ? `Since ${time(open.opened_at)} with ${money(open.opening_cash)}.` : 'Ask your manager, administrator or super admin to open it before you handle cash.'}</p>
-          {(open || can('sessions.open')) && <button className="btn mt-3 w-full" onClick={() => go('Teller')}>{open ? 'Count cash and close' : 'Open a cash session'}</button>}</>}
+        {!s.loading && !s.error && <><p className="mt-1 text-sm">{open ? `Since ${time(open.opened_at)} with ${money(open.opening_cash)}.` : 'Open it with your starting cash before you handle money.'}</p>
+          <button className="btn mt-3 w-full" onClick={() => go('Teller')}>{open ? 'View history and close' : 'Open my cash'}</button></>}
       </section>}
       {actions.length > 0 && <div className="grid grid-cols-2 gap-3">{actions.map(([icon, label, , act]) => <button key={label} onClick={act} className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl bg-forest p-3 font-bold text-white"><span className="text-gold"><Icon n={icon} /></span>{label}</button>)}</div>}
       {(can('sessions.open') || can('audit.view') || can('accounting.manage')) && <Shortcuts can={can} go={go} />}
@@ -492,7 +493,7 @@ function Receipt({ c, r, by, onClose }: { c: any; r: any; by: string; onClose: (
   </div>
 }
 
-function History({ c, accounts }: { c: any; accounts: any[] }) {
+function CashHistory({ c, accounts }: { c: any; accounts: any[] }) {
   const [rows, setRows] = useState<any[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState('')
   const staff = useRows('staff_profiles', 'id,full_name'), [open, setOpen] = useState<any>()
   const who = (id: string) => staff.rows.find(p => p.id === id)?.full_name ?? 'Staff'
@@ -573,6 +574,7 @@ function Import({ onDone }: { onDone: () => void }) {
     if (body.length > 500) return setMsg('Import at most 500 customers at a time.')
     setRows(body.map(r => { const v: Record<string, string | null> = Object.fromEntries(keys.map(k => [k, r[names.indexOf(k)]?.trim() || null]))
       for (const k of ['phone', 'alt_phone', 'next_of_kin_phone']) if (/^[1-9]\d{8}$/.test(v[k] ?? '')) v[k] = '0' + v[k]
+      if (!v.id_number) v.id_type = null; else v.id_type ||= 'Ghana Card'
       return v })); setMsg(`${body.length} customers found in the file.`) }
   const run = async () => { if (!confirm(`Import ${rows.length} customers?`)) return
     setBusy(true); const bad: string[] = []
@@ -761,7 +763,7 @@ function CustomerApprovals({ me }: { me: string }) {
   const decide = async (ids: string[], ok: boolean) => { if (!confirm(`${ok ? 'Approve' : 'Reject'} ${ids.length} customer${ids.length === 1 ? '' : 's'}?`)) return; setBusy(true); let text = ok ? 'Approved' : 'Rejected'; for (const id of ids) { const { error } = await db.rpc('decide_customer', { p_id: id, p_approve: ok }); if (error) text = error.message } setBusy(false); setMsg(text); setN(x => x + 1) }
   return <section className="card"><h2 className="font-bold text-forest">New customers</h2><p role="status">{msg}</p><State s={{ ...c, rows: waiting }} empty="No customers waiting." />
     {waiting.length > 1 && <button className="btn my-2 w-full" disabled={busy} onClick={() => decide(waiting.map(r => r.id), true)}>Approve all {waiting.length}</button>}
-    {waiting.map(r => <div className="row last:border-0" key={r.id}><span>{r.full_name}<small className="block text-gray-500">{r.phone}, {r.id_type} {r.id_number}<br />Added by {staff.rows.find(p => p.id === r.registered_by)?.full_name ?? 'staff'}</small></span>
+    {waiting.map(r => <div className="row last:border-0" key={r.id}><span>{r.full_name}<small className="block text-gray-500">{r.phone}, {r.id_number ? `${r.id_type} ${r.id_number}` : 'no ID given'}<br />Added by {staff.rows.find(p => p.id === r.registered_by)?.full_name ?? 'staff'}</small></span>
       <span className="flex gap-2"><button className="btn" disabled={busy} onClick={() => decide([r.id], true)}>Approve</button><button className="px-3 text-red-700" disabled={busy} onClick={() => decide([r.id], false)}>Reject</button></span></div>)}
   </section>
 }
@@ -895,7 +897,7 @@ function Staff({ me, isSuper, can }: { me: string; isSuper: boolean; can: (p: st
       <input name="full_name" aria-label="Full name" placeholder="Full name" required minLength={3} />
       <input name="email" type="email" aria-label="Email" placeholder="Email" required autoComplete="off" />
       <input name="phone" type="tel" aria-label="Phone" placeholder="Phone, 0241234567" required pattern="0[0-9]{9}" />
-      <input name="national_id" aria-label="Ghana Card number" placeholder="GHA-123456789-0" required pattern="GHA-[0-9]{9}-[0-9]" onInput={e => { e.currentTarget.value = cardFormat(e.currentTarget.value) }} />
+      <input name="national_id" aria-label="Ghana Card number (optional)" placeholder="Ghana Card (optional)" title="Ghana Card format: GHA-123456789-0" pattern="GHA-[0-9]{9}-[0-9]" onInput={e => { e.currentTarget.value = cardFormat(e.currentTarget.value) }} />
       <input name="password" type="password" aria-label="Temporary password" placeholder="Temporary password (10+ characters)" required minLength={10} autoComplete="new-password" />
       <fieldset><legend className="font-semibold">Roles <span className="text-red-700">*</span></legend>
         {roles.rows.map(r => <label key={r.key} className="mr-4 inline-flex gap-2 py-2"><input type="checkbox" className="!w-auto" name="role" value={r.key} />{r.name}</label>)}</fieldset>
@@ -963,10 +965,30 @@ function Collect({ me, name, savings, repay }: { me: string; name: string; savin
   </div>
 }
 
+function SessionHistory({ session: x }: { session: any }) {
+  const [rows, setRows] = useState<any[]>(), [err, setErr] = useState('')
+  useEffect(() => { db.rpc('session_lines', { p_session: x.id }).then(({ data, error }) => { setRows(data ?? []); setErr(error?.message ?? '') }) }, [x.id, x.closed_at])
+  if (!rows) return <p className="py-2 text-gray-500">Loading history…</p>
+  if (err) return <p className="py-2 text-red-700">{err}</p>
+  const sum = (k: string) => rows.reduce((t, l) => t + Math.round(Number(l[k]) * 100), 0) / 100
+  const expected = Math.round((Number(x.opening_cash) + sum('money_in') - sum('money_out')) * 100) / 100
+  const line = (label: string, value: string) => <div className="row last:border-0"><span className="text-gray-600">{label}</span><b>{value}</b></div>
+  return <div className="pt-2">
+    {!rows.length && <p className="py-2 text-gray-500">No collections or payments yet.</p>}
+    {rows.map((l, i) => <div className="row" key={i}><span>{l.customer}<small className="block text-gray-500">{l.kind}, {new Date(l.at).toLocaleString('en-GH', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</small></span><b className={+l.money_out ? 'text-red-700' : ''}>{+l.money_out ? '-' + money(+l.money_out) : money(+l.money_in)}</b></div>)}
+    {line('Opening cash', money(+x.opening_cash))}{line('Money received', money(sum('money_in')))}{line('Money paid out', money(sum('money_out')))}
+    {line('Cash that should be in hand', money(x.closed_at ? +x.expected_cash : expected))}
+    {x.closed_at && line('Cash counted', money(+x.counted_cash))}
+    {x.closed_at && line('Result', +x.difference ? `${+x.difference > 0 ? 'Over' : 'Short'} by ${money(Math.abs(+x.difference))}` : 'Balanced')}
+  </div>
+}
+
 function Teller({ me, can }: { me: string; can: (p: string) => boolean }) {
   const [n, setN] = useState(0), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
   const s = useRows('teller_sessions', '*', n), staff = useRows('staff_profiles', 'id,full_name')
-  const open = s.rows.find(r => r.staff_id === me && !r.closed_at)
+  const open = s.rows.find(r => r.staff_id === me && !r.closed_at), handles = can('savings.deposit') || can('loans.repay') || can('loans.disburse')
+  const [shown, setShown] = useState('')
+  const toggle = (r: any) => <><button type="button" aria-expanded={shown === r.id} className="py-1 text-sm text-forest underline" onClick={() => setShown(shown === r.id ? '' : r.id)}>{shown === r.id ? 'Hide history' : 'View history'}</button>{shown === r.id && <SessionHistory session={r} />}</>
   const running = s.rows.filter(r => !r.closed_at), past = s.rows.filter(r => r.closed_at).sort((a, b) => b.closed_at.localeCompare(a.closed_at))
   const who = (id: string) => staff.rows.find(p => p.id === id)?.full_name ?? 'Staff'
   const date = (d: string) => new Date(d).toLocaleDateString('en-GH', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -982,7 +1004,12 @@ function Teller({ me, can }: { me: string; can: (p: string) => boolean }) {
       <input name="cash" type="number" step="0.01" min="0" placeholder="Cash counted (GH₵)" aria-label="Cash counted" required />
       <input name="note" placeholder="Note, required if cash differs" aria-label="Note" />
       <button className="btn w-full" disabled={busy}>Close session</button></form>}
-    {!s.loading && !open && !can('sessions.open') && <p className="card">You have no open cash session. Ask your manager, administrator or super admin to open one.</p>}
+    {open && <section className="card"><h3 className="font-bold text-forest">My history</h3><SessionHistory key={open.id} session={open} /></section>}
+    {!s.loading && !s.error && !open && handles && <form className="card space-y-2" onSubmit={async e => { const v = values(e); if (confirm(`Open your cash for today with ${money(+v.cash)}?`)) run('open_my_session', { p_cash: v.cash }) }}>
+      <h3 className="font-bold text-forest">Open my cash</h3>
+      <p className="text-sm text-gray-500">Count the cash you are starting with. Enter 0 if you have none.</p>
+      <input name="cash" type="number" inputMode="decimal" step="0.01" min="0" placeholder="Opening cash (GH₵)" aria-label="My opening cash" required />
+      <button className="btn w-full" disabled={busy}>Open my cash</button></form>}
     {can('sessions.open') && <>
       <form className="card space-y-2" onSubmit={async e => { const form = e.currentTarget, v = values(e); if (confirm(`Open a ${kind[v.period].toLowerCase()} session for ${who(v.staff)} with ${money(+v.cash)}?`) && await run('open_session_for', { p_staff: v.staff, p_cash: v.cash, p_period: v.period })) form.reset() }}>
         <h3 className="font-bold text-forest">Open a cash session</h3>
@@ -991,10 +1018,10 @@ function Teller({ me, can }: { me: string; can: (p: string) => boolean }) {
         <input name="cash" type="number" step="0.01" min="0" placeholder="Opening cash (GH₵)" aria-label="Opening cash" required />
         <button className="btn w-full" disabled={busy}>Open session</button></form>
       <section className="card"><h3 className="font-bold text-forest">Open sessions</h3>{!running.length && <p className="py-2 text-gray-500">None open.</p>}
-        {running.map(r => <div className="row last:border-0" key={r.id}><span>{who(r.staff_id)}<small className="block text-gray-500">{kind[r.period]}, from {date(r.opened_at)}{r.ends_on && ` to ${date(r.ends_on)}`}</small></span><b>{money(r.opening_cash)}</b></div>)}</section></>}
+        {running.map(r => <div className="row last:border-0" key={r.id}><span className="flex-1">{who(r.staff_id)}<small className="block text-gray-500">{kind[r.period]}, from {date(r.opened_at)}{r.ends_on && ` to ${date(r.ends_on)}`}{r.opened_by === r.staff_id && ', opened by self'}</small>{r.staff_id !== me && toggle(r)}</span><b>{money(r.opening_cash)}</b></div>)}</section></>}
     <section className="card"><h3 className="font-bold text-forest">Closed sessions</h3>
       {!past.length && <p className="py-2 text-gray-500">No closed sessions yet.</p>}
-      {past.slice(0, 20).map(r => <div className="row last:border-0" key={r.id}><span>{who(r.staff_id)}<small className="block text-gray-500">{kind[r.period]}, closed {date(r.closed_at)}<br />Expected {money(r.expected_cash)}, counted {money(r.counted_cash)}{r.note && <><br />{r.note}</>}</small></span>
+      {past.slice(0, 20).map(r => <div className="row last:border-0" key={r.id}><span className="flex-1">{who(r.staff_id)}<small className="block text-gray-500">{kind[r.period]}, closed {date(r.closed_at)}<br />Expected {money(r.expected_cash)}, counted {money(r.counted_cash)}{r.note && <><br />{r.note}</>}</small>{toggle(r)}</span>
         <b className={+r.difference ? 'text-red-700' : 'text-emerald-700'}>{+r.difference ? money(r.difference) : 'Balanced'}</b></div>)}</section>
   </div>
 }
@@ -1286,7 +1313,7 @@ const helpTopics: [string, string[]][] = [
   ['Deposit or withdraw', ['Open Savings, or tap Deposit or Withdraw on your home screen.', 'Choose the customer and account, enter the amount and confirm. Check both first.', 'A withdrawal waits until another staff member approves it.']],
   ['Approvals', ['Open Approvals to see new customers and transactions that are waiting.', 'Check the details, then Approve or Reject. You cannot approve your own transaction.']],
   ['Loans', ['Submit the application with the purpose and guarantor.', 'Take the borrower’s face photo and thumbprint.', 'An approver reviews it, then approves or rejects it.', 'After approval the loan is paid out, and repayments are recorded on the loan.']],
-  ['Cash sessions', ['A super admin, administrator or manager opens your session with the opening cash.', 'At the end, count your cash and close the session in More, Teller. Explain any difference.']],
+  ['Cash sessions', ['Open your cash in More, Teller with the money you are starting with. A super admin, administrator or manager can also open it for you.', 'View history shows each customer, the day total and the cash that should be in hand.', 'At the end, count your cash and close the session. Explain any difference.']],
   ['Working without internet', ['Sign in and open the app once while online.', 'Offline, you can collect deposits and loan repayments only.', 'Reconnect and open the app so they are sent. Never record the same money twice.', 'If a collection is rejected, tell your office.']],
   ['Mistakes', ['A posted transaction cannot be edited. Ask a manager or accountant to request a reversal.', 'Someone else must approve the reversal.']],
 ]
