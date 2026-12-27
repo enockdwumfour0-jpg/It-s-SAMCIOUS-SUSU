@@ -406,11 +406,11 @@ function StaffHome({ can, roles, go, me, signOut, tools }: { tools: ReactNode; c
   const time = (d: string) => new Date(d).toLocaleString('en-GH', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
   const actions = ([['Deposit', 'Deposit', can('savings.deposit'), () => go('Transactions', 'deposit')], ['Withdraw', 'Withdraw', can('savings.withdraw'), () => go('Transactions', 'withdrawal')]] as [string, string, boolean, () => void][]).filter(x => x[2])
   return <div>
-    <header className="flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-4 text-white md:rounded-t-2xl"><Avatar name={name} />
+    <header className="dash-head flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-4 text-white md:rounded-t-2xl"><Avatar name={name} />
       <p className="flex-1 leading-tight"><b className="block">{name}</b><small className="text-emerald-100 capitalize">{roles.join(', ').replaceAll('_', ' ')}</small></p>
       {tools}
       <button className="p-2 text-gold" aria-label="Sign out" onClick={signOut}><Icon n="Out" /></button></header>
-    <div className="space-y-4 p-4">
+    <div className="dash space-y-4 p-4">
       {cash && <section className={`rounded-2xl border-2 p-4 ${open ? 'border-forest bg-mint' : 'border-gold bg-amber-50'}`}>
         <h2 className="text-lg font-bold text-forest">{s.loading ? 'Checking your cash session…' : s.error ? 'Could not check your cash session' : open ? 'Cash session open' : 'Cash session not open'}</h2>
         {!s.loading && !s.error && <><p className="mt-1 text-sm">{open ? `Since ${time(open.opened_at)} with ${money(open.opening_cash)}.` : 'Ask your manager, administrator or super admin to open it before you handle cash.'}</p>
@@ -444,12 +444,12 @@ function Dashboard({ can, go, me, signOut, tools }: { tools: ReactNode; can: (p:
   const Stat = ({ label, value }: { label: string; value: string }) => <div className="card !p-3"><p className="text-xs text-gray-500">{label}</p><p className="mt-1 text-lg font-bold text-forest tabular-nums">{value}</p></div>
   const tasks: [string, number, string][] = [['Transactions awaiting approval', d?.pending_txns, 'Approvals'], ['Loan applications pending', d?.pending_loans, 'Loans'], ['Overdue instalments', d?.overdue, 'Loans']]
   return <div>
-    <header className="flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-3 text-white">
+    <header className="dash-head flex items-center gap-3 border-b-4 border-gold bg-forest px-4 py-3 text-white">
       <img src={logo} alt="Samcious Susu" className="h-11 rounded-md bg-white p-1" />
       <p className="flex-1 leading-tight"><b className="block">Management dashboard</b><small className="text-emerald-100">{name}</small></p>
       {tools}
       <button className="p-2 text-gold" aria-label="Sign out" onClick={signOut}><Icon n="Out" /></button></header>
-    <div className="space-y-4 p-4">
+    <div className="dash space-y-4 p-4">
       <div className="flex items-center justify-between text-sm text-gray-500"><span>{new Date().toLocaleDateString('en-GH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span><button className="py-2 font-semibold text-forest underline" disabled={!at} onClick={() => setN(n + 1)}>{!at ? 'Refreshing…' : 'Refresh'}</button></div>
       {err && <p role="alert" className="text-red-700">{err}</p>}
       <p role="status" className="text-xs text-gray-500">{at && !err ? `Updated at ${at}` : ''}</p>
