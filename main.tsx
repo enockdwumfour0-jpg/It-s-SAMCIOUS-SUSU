@@ -1067,10 +1067,15 @@ function Teller({ me, can, field }: { me: string; can: (p: string) => boolean; f
           {r.handover_at && <Line label={`Received by ${who(r.handover_by)}`} value={money(+r.handed_cash)} />}</div>
         {r.note && <p className="mt-2 text-sm text-gray-600">Officer’s note: {r.note}</p>}
         {r.handover_note && <p className="text-sm text-gray-600">Manager’s note: {r.handover_note}</p>}
-        {manager && r.closed_at && !r.handover_at && r.staff_id !== me && <form className="mt-2 space-y-2" onSubmit={async e => { const v = values(e); if (confirm(`Confirm you received ${money(+v.amount)} from ${who(r.staff_id)}? This cannot be changed.`)) run('confirm_handover', { p_session: r.id, p_amount: v.amount, p_note: v.note || null }, 'Handover confirmed.') }}>
-          {amount('amount', 'Cash you received')}<input name="note" placeholder="Note, if different from count" aria-label="Note" />
-          <button className="btn w-full" disabled={busy}>Confirm handover</button></form>}
       </div>}
+      {manager && r.closed_at && !r.handover_at && (r.staff_id === me ? <p className="mt-2 text-sm text-amber-900">This is your own session. Another manager or super admin must confirm it.</p>
+      : <form className="mt-3 space-y-2 border-t border-gray-100 pt-3" onSubmit={async e => { const v = values(e); if (confirm(`Confirm you received ${money(+v.amount)} from ${who(r.staff_id)}? This cannot be changed.`)) run('confirm_handover', { p_session: r.id, p_amount: v.amount, p_note: v.note || null }, 'Handover confirmed.') }}>
+        <p className="text-sm text-gray-600">Counted by staff: <b>{money(+r.counted_cash)}</b></p>
+        {amount('amount', 'Cash you received')}<input name="note" placeholder="Note or reason" aria-label="Note or reason" />
+        <button className="btn w-full" disabled={busy}>Confirm</button>
+        <button type="button" disabled={busy} className="w-full rounded-xl border-2 border-red-700 py-3 font-bold text-red-700" onClick={e => { const reason = String(new FormData(e.currentTarget.form!).get('note') ?? '').trim()
+          if (reason.length < 5) return alert('Write the reason in the note box, then tap Send back.')
+          if (confirm(`Send this session back to ${who(r.staff_id)}?`)) run('reject_handover', { p_session: r.id, p_note: reason }, 'Sent back to the staff member.') }}>Send back</button></form>)}
     </div> }
   const head = (text: string) => <h3 className="pt-1 font-bold text-forest">{text}</h3>
   return <div className="space-y-3">
@@ -1090,6 +1095,7 @@ function Teller({ me, can, field }: { me: string; can: (p: string) => boolean; f
       {open && field && open.declared_cash == null && <form className="card space-y-3" onSubmit={async e => { const v = values(e); if (confirm(declareText(v.cash))) run('declare_collection', { p_cash: v.cash }, 'Total saved.') }}>
         {head('How much did you collect today?')}{amount('cash', 'Total cash collected')}
         <button className="btn w-full" disabled={busy}>Save total</button></form>}
+      {open?.handover_note && <p role="alert" className="rounded-lg bg-red-100 p-3 text-red-800">{open.handover_note}. Check and close again.</p>}
       {open && <>
         <section className="rounded-3xl bg-forest p-5 text-white">
           <p className="text-sm text-emerald-100">Recorded from customers</p>
