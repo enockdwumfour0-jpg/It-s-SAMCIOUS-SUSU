@@ -103,7 +103,7 @@ function Login() {
           <p role="alert" className="text-center text-red-700">{msg}</p>
         </form>}
         <button className="mt-3 w-full py-2 text-forest underline" onClick={() => { setForgot(!forgot); setMsg('') }}>{forgot ? 'Back to sign in' : 'Forgot password?'}</button>
-        <p className="mt-6 text-center text-sm text-gray-500">Staff access only</p>
+        <p className="mt-6 text-center text-sm text-gray-500">Staff access only</p><Credit />
       </div>
     </div>
   </main>
@@ -1280,15 +1280,32 @@ function Settings({ isSuper }: { isSuper: boolean }) {
   </div>
 }
 
+const helpTopics: [string, string[]][] = [
+  ['Signing in', ['Enter your email and password, then tap Sign in.', 'Forgot your password? Tap “Forgot password?” or ask your administrator.', 'Sign out when you finish, especially on a shared phone.']],
+  ['Add a customer', ['Open Customers and register the customer.', 'Fill in the name, phone, addresses, ID type and ID number.', 'A new customer may need approval before you can record money.']],
+  ['Deposit or withdraw', ['Open Savings, or tap Deposit or Withdraw on your home screen.', 'Choose the customer and account, enter the amount and confirm. Check both first.', 'A withdrawal waits until another staff member approves it.']],
+  ['Approvals', ['Open Approvals to see new customers and transactions that are waiting.', 'Check the details, then Approve or Reject. You cannot approve your own transaction.']],
+  ['Loans', ['Submit the application with the purpose and guarantor.', 'Take the borrower’s face photo and thumbprint.', 'An approver reviews it, then approves or rejects it.', 'After approval the loan is paid out, and repayments are recorded on the loan.']],
+  ['Cash sessions', ['A super admin, administrator or manager opens your session with the opening cash.', 'At the end, count your cash and close the session in More, Teller. Explain any difference.']],
+  ['Working without internet', ['Sign in and open the app once while online.', 'Offline, you can collect deposits and loan repayments only.', 'Reconnect and open the app so they are sent. Never record the same money twice.', 'If a collection is rejected, tell your office.']],
+  ['Mistakes', ['A posted transaction cannot be edited. Ask a manager or accountant to request a reversal.', 'Someone else must approve the reversal.']],
+]
+const Credit = () => <p className="py-4 text-center text-[10px] text-gray-500">Developed by Crestonic Solutions</p>
+const Help = () => <div className="space-y-3">
+  <p className="text-gray-600">Tap a topic. You only see the buttons your role allows.</p>
+  {helpTopics.map(([title, steps]) => <details key={title} className="card"><summary className="cursor-pointer font-bold text-forest">{title}</summary><ol className="mt-2 list-decimal space-y-2 pl-5">{steps.map(x => <li key={x}>{x}</li>)}</ol></details>)}
+  <section className="card"><h2 className="font-bold text-forest">Need more help?</h2><p>Contact your office administrator. Say what you were doing and send a screenshot of any error. Never share your password.</p></section>
+  <Credit /></div>
+
 function More({ can, go }: { can: (p: string) => boolean; go: (t: string) => void }) {
   const groups: [string, [string, string, string, boolean][]][] = [
-    ['My account', [['Profile', 'Customers', 'My profile and password', true]]],
+    ['My account', [['Profile', 'Customers', 'My profile and password', true], ['Help', 'Eye', 'Help and support', true]]],
     ['Operations', [['Transactions', 'Transactions', 'Transactions and receipts', ['savings.deposit', 'savings.withdraw', 'savings.view', 'transactions.view'].some(can)], ['Teller', 'Teller', 'Cash sessions', can('savings.deposit') || can('savings.withdraw') || can('loans.repay') || can('sessions.open')], ['Field', 'Field', 'Areas and field collections', can('savings.deposit') || can('workers.assign') || can('areas.manage')]]],
     ['Finance', [['Reports', 'Accounting', 'Reports and downloads', can('reports.generate')], ['Accounting', 'Accounting', 'Accounting', can('accounting.manage') || can('expenses.manage') || can('reports.generate')]]],
     ['Administration', [['Staff', 'Staff', 'Staff management', can('staff.manage')], ['Activity', 'Eye', 'Activity log', can('audit.view')], ['Offline', 'Deposit', 'Offline collections', can('savings.deposit') || can('loans.repay')], ['Settings', 'More', 'Settings: loan types and fees', can('settings.manage')]]]]
   return <div className="more space-y-4">{groups.map(([title, items]) => items.some(i => i[3]) && <section key={title}><h2 className="mb-1 px-1 text-sm font-semibold text-gray-500">{title}</h2>
     <div className="card !py-1">{items.filter(i => i[3]).map(([tab, icon, label]) => <button key={tab} className="row w-full !justify-start text-left last:border-0" onClick={() => go(tab)}><span className="rounded-xl bg-mint p-2 text-forest"><Icon n={icon} /></span><span className="flex-1 font-semibold">{label}</span><span aria-hidden="true" className="text-gray-400">›</span></button>)}</div></section>)}
-    <button className="w-full py-3 font-semibold text-red-700" onClick={() => db.auth.signOut()}>Sign out</button></div>
+    <button className="w-full py-3 font-semibold text-red-700" onClick={() => db.auth.signOut()}>Sign out</button><Credit /></div>
 }
 
 function App() {
@@ -1336,8 +1353,8 @@ function App() {
     <main className="app-main mx-auto w-full max-w-2xl pb-28 md:p-4">
       {tab === 'Home' && (can('reports.generate') || access.roles.includes('super_admin')) ? <Dashboard tools={tools} can={can} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
         : tab === 'Home' ? <StaffHome tools={tools} can={can} roles={access.roles} me={user} signOut={() => db.auth.signOut()} go={(x, type) => { setStart(type); setTab(x) }} />
-        : <div className="p-4">{['Reports', 'Transactions', 'Profile', 'Teller', 'Field', 'Accounting', 'Staff', 'Activity', 'Settings', 'Offline'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
-          {tab === 'Search' && <Search can={can} open={show} />}{tab === 'Notifications' && <Alerts items={alerts} go={show} />}{tab === 'Customers' && <Customers can={can} me={user} start={start} />}{tab === 'Loans' && <LoansPage can={can} me={user} start={start} />}{tab === 'Savings' && <SavingsPage can={can} me={user} start={start} />}{tab === 'Reports' && can('reports.generate') && <Reports />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <div className="space-y-4">{can('customers.approve') && <CustomerApprovals me={user} />}{can('transactions.approve') && <section className="card"><h2 className="font-bold text-forest">Transactions</h2><Approvals me={user} /></section>}{can('transactions.approve') && <OfflineReview me={user} isSuper={access.roles.includes('super_admin')} />}</div>}{tab === 'Staff' && <Staff me={user} isSuper={access.roles.includes('super_admin')} can={can} />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} can={can} />}{tab === 'Activity' && <Activity />}{tab === 'Offline' && <Collect me={user} name={saved?.name ?? 'Staff'} savings={can('savings.deposit')} repay={can('loans.repay')} />}{tab === 'Settings' && <Settings isSuper={access.roles.includes('super_admin')} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
+        : <div className="p-4">{['Reports', 'Transactions', 'Profile', 'Teller', 'Field', 'Accounting', 'Staff', 'Activity', 'Settings', 'Offline', 'Help'].includes(tab) && <button className="mb-2 py-2 text-forest underline" onClick={() => setTab('More')}>Back to More</button>}<h1 className="mb-4 hidden text-2xl font-bold text-forest md:block">{tab}</h1>
+          {tab === 'Search' && <Search can={can} open={show} />}{tab === 'Notifications' && <Alerts items={alerts} go={show} />}{tab === 'Customers' && <Customers can={can} me={user} start={start} />}{tab === 'Loans' && <LoansPage can={can} me={user} start={start} />}{tab === 'Savings' && <SavingsPage can={can} me={user} start={start} />}{tab === 'Reports' && can('reports.generate') && <Reports />}{tab === 'Transactions' && <Transactions can={can} start={start} />}{tab === 'Approvals' && <div className="space-y-4">{can('customers.approve') && <CustomerApprovals me={user} />}{can('transactions.approve') && <section className="card"><h2 className="font-bold text-forest">Transactions</h2><Approvals me={user} /></section>}{can('transactions.approve') && <OfflineReview me={user} isSuper={access.roles.includes('super_admin')} />}</div>}{tab === 'Staff' && <Staff me={user} isSuper={access.roles.includes('super_admin')} can={can} />}{tab === 'Help' && <Help />}{tab === 'More' && <More can={can} go={setTab} />}{tab === 'Profile' && <Profile_ me={user} roles={access.roles} last={last} can={can} />}{tab === 'Field' && <Field me={user} can={can} />}{tab === 'Teller' && <Teller me={user} can={can} />}{tab === 'Activity' && <Activity />}{tab === 'Offline' && <Collect me={user} name={saved?.name ?? 'Staff'} savings={can('savings.deposit')} repay={can('loans.repay')} />}{tab === 'Settings' && <Settings isSuper={access.roles.includes('super_admin')} />}{tab === 'Accounting' && <Accounting can={can} />}</div>}
     </main>
   </div>
 }
