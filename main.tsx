@@ -388,7 +388,7 @@ function Profile({ c, can, me }: { c: any; can: (p: string) => boolean; me: stri
 }
 
 function StaffHome({ can, roles, go, me, signOut, tools }: { tools: ReactNode; can: (p: string) => boolean; roles: string[]; go: (t: string, type?: string) => void; me: string; signOut: () => void }) {
-  const staff = useRows('staff_profiles', 'id,full_name'), s = useRows('teller_sessions', '*')
+  const staff = useRows('staff_profiles', 'id,full_name,deleted_at'), s = useRows('teller_sessions', '*')
   const [period, setPeriod] = useState('All time'), [d, setD] = useState<any>(), [rows, setRows] = useState<any[]>(), [err, setErr] = useState('')
   useEffect(() => {
     const day = new Date().toISOString().slice(0, 10)
@@ -438,7 +438,7 @@ function Shortcuts({ can, go }: { can: (p: string) => boolean; go: (t: string, t
 function Dashboard({ can, go, me, signOut, tools }: { tools: ReactNode; can: (p: string) => boolean; go: (t: string, type?: string) => void; me: string; signOut: () => void }) {
   const [d, setD] = useState<any>(), [err, setErr] = useState(''), [n, setN] = useState(0), [period, setPeriod] = useState('today'), [at, setAt] = useState('')
   useEffect(() => { setAt(''); db.rpc('dashboard_summary').then(({ data, error }) => { if (data) setD(data); setErr(error?.message ?? ''); setAt(new Date().toLocaleTimeString('en-GH')) }) }, [n])
-  const staff = useRows('staff_profiles', 'id,full_name'), t = useRows('financial_transactions', '*,customers(full_name)', n)
+  const staff = useRows('staff_profiles', 'id,full_name,deleted_at'), t = useRows('financial_transactions', '*,customers(full_name)', n)
   const name = staff.rows.find(r => r.id === me)?.full_name ?? ''
   const m = (v: unknown) => d ? money(Number(v)) : '…', num = (v: unknown) => d ? String(v) : '…'
   const p = d?.periods[period], max = Math.max(1, ...(d?.days ?? []).flatMap((x: any) => [+x.deposits, +x.withdrawals]))
@@ -495,7 +495,7 @@ function Receipt({ c, r, by, onClose }: { c: any; r: any; by: string; onClose: (
 
 function CashHistory({ c, accounts }: { c: any; accounts: any[] }) {
   const [rows, setRows] = useState<any[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState('')
-  const staff = useRows('staff_profiles', 'id,full_name'), [open, setOpen] = useState<any>()
+  const staff = useRows('staff_profiles', 'id,full_name,deleted_at'), [open, setOpen] = useState<any>()
   const who = (id: string) => staff.rows.find(p => p.id === id)?.full_name ?? 'Staff'
   useEffect(() => { Promise.all([
     fetchAll(() => db.from('financial_transactions').select('*').eq('customer_id', c.id).order('created_at', { ascending: false }).order('id')),
@@ -633,7 +633,7 @@ function Transactions({ can, start, only, onDone, account }: { can: (p: string) 
   const [limit, setLimit] = useState(50), [reverseError, setReverseError] = useState('')
   const [type, setType] = useState(start === 'withdrawal' || !can('savings.deposit') ? 'withdrawal' : 'deposit'), [filter, setFilter] = useState('All'), [shown, setShown] = useState<any>()
   const accts = useRows('account_balances', '*', n), kinds = useRows('savings_accounts', 'id,savings_products(name)', n)
-  const c = useRows('customers', 'id,full_name,phone,approval'), staff = useRows('staff_profiles', 'id,full_name')
+  const c = useRows('customers', 'id,full_name,phone,approval'), staff = useRows('staff_profiles', 'id,full_name,deleted_at')
   const t = useRows('financial_transactions', '*,customers(full_name,customer_code)', n)
   const word = type === 'deposit' ? 'deposit' : 'withdrawal'
   if (shown) return <div className="space-y-3">
@@ -687,7 +687,7 @@ function Transactions({ can, start, only, onDone, account }: { can: (p: string) 
 
 function OfflineReview({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [n, setN] = useState(0), [msg, setMsg] = useState('')
-  const o = useRows('offline_submissions', '*', n), customers = useRows('customers', 'id,full_name'), loans = useRows('loans', 'id,loan_no,customers(full_name)'), staff = useRows('staff_profiles', 'id,full_name')
+  const o = useRows('offline_submissions', '*', n), customers = useRows('customers', 'id,full_name'), loans = useRows('loans', 'id,loan_no,customers(full_name)'), staff = useRows('staff_profiles', 'id,full_name,deleted_at')
   const waiting = o.rows.filter(r => r.status === 'failed' && !r.resolved_at)
   const what = (r: any) => { if (r.kind !== 'repayment') return `${r.kind} for ${customers.rows.find(c => c.id === r.target_id)?.full_name ?? 'a customer'}`
     const l = loans.rows.find(x => x.id === r.target_id); return `loan repayment for ${l?.customers?.full_name ?? 'a customer'}${l ? ` (${loanNo(l.loan_no)})` : ''}` }
@@ -760,7 +760,7 @@ function NewPassword({ done }: { done: () => void }) {
 
 function CustomerApprovals({ me }: { me: string }) {
   const [n, setN] = useState(0), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
-  const c = useRows('customers', '*', n), staff = useRows('staff_profiles', 'id,full_name')
+  const c = useRows('customers', '*', n), staff = useRows('staff_profiles', 'id,full_name,deleted_at')
   const waiting = c.rows.filter(r => r.approval === 'pending')
   const decide = async (ids: string[], ok: boolean) => { if (!confirm(`${ok ? 'Approve' : 'Reject'} ${ids.length} customer${ids.length === 1 ? '' : 's'}?`)) return; setBusy(true); let text = ok ? 'Approved' : 'Rejected'; for (const id of ids) { const { error } = await db.rpc('decide_customer', { p_id: id, p_approve: ok }); if (error) text = error.message } setBusy(false); setMsg(text); setN(x => x + 1) }
   return <section className="card"><h2 className="font-bold text-forest">New customers</h2><p role="status">{msg}</p><State s={{ ...c, rows: waiting }} empty="No customers waiting." />
@@ -878,9 +878,14 @@ function Staff({ me, isSuper, can }: { me: string; isSuper: boolean; can: (p: st
       <section className="card"><h3 className="font-bold text-forest">Recent transactions</h3><State s={{ ...tx, rows: done }} empty="No transactions recorded yet." />
         {done.slice(0, 10).map(r => <div className="row last:border-0" key={r.id}><span>{r.customers?.full_name ?? 'Customer'}<small className="block text-gray-500 capitalize">{r.txn_type}, {r.status}, {new Date(r.created_at).toLocaleDateString('en-GH', { dateStyle: 'medium' })}</small></span><b>{money(r.amount)}</b></div>)}</section>
       <button className="w-full py-3 font-semibold text-red-700" onClick={async () => { if (!confirm(`${p.is_active ? 'Deactivate' : 'Activate'} ${p.full_name}?`)) return; const r = await db.from('staff_profiles').update({ is_active: !p.is_active }).eq('id', p.id).select('id'); setMsg(r.error?.message ?? (r.data?.length ? 'Staff updated' : 'You are not allowed to change this account')); setN(n + 1) }}>{p.is_active ? 'Deactivate account' : 'Activate account'}</button>
+      {isSuper && p.id !== me && <button disabled={busy} className="w-full rounded-xl border-2 border-red-700 py-3 font-bold text-red-700" onClick={async () => { if (!confirm(`Delete ${p.full_name} and their login? This cannot be undone. Their customers will be left unassigned. Their name stays on old records.`)) return
+        setBusy(true); const { error } = await db.rpc('delete_staff', { p_id: p.id }); setBusy(false)
+        if (error) return alert(error.message)
+        setOpen(undefined); setMsg(`${p.full_name} deleted.`); setN(n + 1) }}>Delete this staff member</button>}
     </div>
   }
   return <div className="space-y-3">
+    {msg.endsWith(' deleted.') && <p role="status" className="text-forest">{msg}</p>}
     {isSuper && <button className="w-full rounded-xl border border-forest bg-white py-3 font-semibold text-forest" onClick={() => setManaging(true)}>Roles and permissions</button>}
     <form className="card space-y-2" onSubmit={async e => {
       const form = e.currentTarget, v = values(e), picks = new FormData(form), chosen = picks.getAll('role').map(String), chosenAreas = picks.getAll('area').map(String)
@@ -908,7 +913,7 @@ function Staff({ me, isSuper, can }: { me: string; isSuper: boolean; can: (p: st
       <button className="btn w-full" disabled={busy}>{busy ? 'Adding…' : 'Add staff member'}</button>
     </form>
     <p role="status" className="text-forest">{msg}</p><State s={staff} empty="No staff yet." />
-    {staff.rows.map(p => <button key={p.id} className="card flex w-full items-center gap-3 text-left" onClick={() => { setMsg(''); setOpen(p.id); scrollTo(0, 0) }}><Avatar name={p.full_name} />
+    {staff.rows.filter(p => !p.deleted_at).map(p => <button key={p.id} className="card flex w-full items-center gap-3 text-left" onClick={() => { setMsg(''); setOpen(p.id); scrollTo(0, 0) }}><Avatar name={p.full_name} />
       <span className="flex-1 font-semibold">{p.full_name}<small className="block font-normal text-gray-500">{rolesOf(p.id)}{!p.is_active && ', deactivated'}</small></span><span aria-hidden="true" className="text-gray-400">›</span></button>)}
   </div>
 }
@@ -1032,7 +1037,7 @@ function Teller({ me, can, field }: { me: string; can: (p: string) => boolean; f
   const handles = can('savings.deposit') || can('loans.repay') || can('loans.disburse'), manager = can('sessions.open')
   const tabs = [handles && 'My day', manager && 'Team', 'History'].filter(Boolean) as string[]
   const [tab, setTab] = useState(tabs[0]), [n, setN] = useState(0), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false), [shown, setShown] = useState(''), [closing, setClosing] = useState(false), [day, setDay] = useState(today), [totals, setTotals] = useState<Record<string, any>>()
-  const s = useRows('teller_sessions', '*', n), staff = useRows('staff_profiles', 'id,full_name')
+  const s = useRows('teller_sessions', '*', n), staff = useRows('staff_profiles', 'id,full_name,deleted_at')
   const items = useQueue(me), online = useOnline()
   const unsent = items.filter(i => i.status === 'waiting'), rejected = items.filter(i => i.status === 'review'), arrived = items.length - unsent.length - rejected.length
   useEffect(() => { syncNow(me).catch(() => {}) }, [me, online])
@@ -1119,7 +1124,7 @@ function Teller({ me, can, field }: { me: string; can: (p: string) => boolean; f
       {head('Open now')}{running.length ? running.map(card) : <p className="text-gray-500">No open sessions.</p>}
       <details className="card"><summary className="font-bold text-forest">Open a session for staff</summary>
         <form className="mt-3 space-y-2" onSubmit={async e => { const form = e.currentTarget, v = values(e); if (confirm(`Open a ${kind[v.period].toLowerCase()} session for ${who(v.staff)} with ${money(+v.cash)}?`) && await run('open_session_for', { p_staff: v.staff, p_cash: v.cash, p_period: v.period }, 'Session opened.')) form.reset() }}>
-          <select name="staff" aria-label="Staff member" required><option value="">Choose staff member</option>{staff.rows.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select>
+          <select name="staff" aria-label="Staff member" required><option value="">Choose staff member</option>{staff.rows.filter(p => !p.deleted_at).map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select>
           <select name="period" aria-label="Session length">{Object.entries(kind).map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select>
           {amount('cash', 'Cash given to them')}
           <button className="btn w-full" disabled={busy}>Open session</button></form></details>
@@ -1136,7 +1141,7 @@ const kind: Record<string, string> = { day: 'Daily', week: 'Weekly', month: 'Mon
 
 function Activity() {
   const [s, set] = useState<{ rows: any[]; loading: boolean; error?: string }>({ rows: [], loading: true })
-  const staff = useRows('staff_profiles', 'id,full_name')
+  const staff = useRows('staff_profiles', 'id,full_name,deleted_at')
   useEffect(() => { db.from('audit_logs').select('id,actor,table_name,action,at').order('at', { ascending: false }).limit(100).then(r => set({ rows: r.data ?? [], loading: false, error: r.error?.message })) }, [])
   const verb: Record<string, string> = { INSERT: 'Added', UPDATE: 'Changed', DELETE: 'Removed' }
   return <section className="card"><h3 className="font-bold text-forest">Latest 100 changes</h3><State s={s} empty="No activity yet." />
@@ -1190,7 +1195,7 @@ const reportNames = ['Deposits and withdrawals', 'Savings balances', 'All custom
 function Reports() {
   const today = new Date().toISOString().slice(0, 10)
   const [view, setView] = useState(reportNames[0]), [from, setFrom] = useState(today.slice(0, 8) + '01'), [to, setTo] = useState(today), [worker, setWorker] = useState(''), [area, setArea] = useState('')
-  const c = useRows('customers', '*'), areas = useRows('collection_areas', '*'), staff = useRows('staff_profiles', 'id,full_name'), own = useRows('customer_assignments', '*')
+  const c = useRows('customers', '*'), areas = useRows('collection_areas', '*'), staff = useRows('staff_profiles', 'id,full_name,deleted_at'), own = useRows('customer_assignments', '*')
   const acc = useRows('savings_accounts', '*,savings_products(name)'), bal = useRows('account_balances', '*'), tx = useRows('financial_transactions', '*'), l = useRows('loans', '*'), sc = useRows('loan_schedule', '*'), reps = useRows('loan_repayments', '*')
   const all = [c, areas, staff, own, acc, bal, tx, l, sc, reps], loading = all.some(x => x.loading), error = all.find(x => x.error)?.error
   const person = (id?: string) => staff.rows.find(p => p.id === id)?.full_name ?? (id ? 'Staff' : 'None')
@@ -1233,7 +1238,7 @@ function Reports() {
     <select aria-label="Report" value={view} onChange={e => setView(e.target.value)}>{reportNames.map(k => <option key={k}>{k}</option>)}</select>
     {dated && <><div className="grid grid-cols-3 gap-2">{([['Today', () => range(1)], ['7 days', () => range(7)], ['This month', () => { setFrom(today.slice(0, 8) + '01'); setTo(today) }]] as [string, () => void][]).map(([label, go]) => <button key={label} className="rounded-full border border-gray-300 bg-white py-2 text-sm" onClick={go}>{label}</button>)}</div>
       <div className="grid grid-cols-2 gap-2"><label className="text-sm">From<input type="date" value={from} max={to} onChange={e => setFrom(e.target.value)} /></label><label className="text-sm">To<input type="date" value={to} min={from} onChange={e => setTo(e.target.value)} /></label></div></>}
-    <div className="grid grid-cols-2 gap-2"><select aria-label="Staff" value={worker} onChange={e => setWorker(e.target.value)}><option value="">All staff</option>{staff.rows.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select>
+    <div className="grid grid-cols-2 gap-2"><select aria-label="Staff" value={worker} onChange={e => setWorker(e.target.value)}><option value="">All staff</option>{staff.rows.filter(p => !p.deleted_at).map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select>
       <select aria-label="Area" value={area} onChange={e => setArea(e.target.value)}><option value="">All areas</option>{areas.rows.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></div>
     {error ? <p role="alert" className="text-red-700">{String((error as any).message ?? error)}</p> : loading ? <p>Loading…</p>
       : <ReportTable title={view} sub={[dated ? `${from} to ${to}` : `As at ${today}`, worker && person(worker), area && areaName(area)].filter(Boolean).join(', ')} head={head} rows={rows} />}
@@ -1280,7 +1285,7 @@ function Accounting({ can }: { can: (p: string) => boolean }) {
 function Field({ me, can }: { me: string; can: (p: string) => boolean }) {
   const [n, setN] = useState(0), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false), [q, setQ] = useState(''), [pick, setPick] = useState(''), [key, setKey] = useState(() => crypto.randomUUID()), [days, setDays] = useState(1)
   const areas = useRows('collection_areas', '*', n), customers = useRows('customers', '*', n), assigned = useRows('customer_assignments', '*', n), workerAreas = useRows('staff_area_assignments', '*', n)
-  const staff = useRows('staff_profiles', 'id,full_name'), accounts = useRows('account_balances', '*', n), tx = useRows('financial_transactions', '*', n), reps = useRows('loan_repayments', '*', n)
+  const staff = useRows('staff_profiles', 'id,full_name,deleted_at'), accounts = useRows('account_balances', '*', n), tx = useRows('financial_transactions', '*', n), reps = useRows('loan_repayments', '*', n)
   const manager = can('workers.assign'), who = (id: string) => staff.rows.find(p => p.id === id)?.full_name ?? 'Staff', area = (id: string) => areas.rows.find(a => a.id === id)?.name ?? 'No area'
   const mine = customers.rows.filter(c => assigned.rows.some(a => a.customer_id === c.id && a.staff_id === me))
   const myAreas = workerAreas.rows.filter(a => a.staff_id === me).map(a => area(a.area_id))
@@ -1319,7 +1324,7 @@ function Field({ me, can }: { me: string; can: (p: string) => boolean }) {
       if (!error && ids.length) error = (await db.from('customer_assignments').delete().in('customer_id', ids)).error ?? (await db.from('customer_assignments').insert(ids.map(customer_id => ({ customer_id, staff_id: worker })))).error
       setBusy(false); done(error, 'Assignment saved'); if (!error) form.reset() }}>
       <h3 className="font-bold text-forest">Assign worker and customers</h3>
-      <select name="worker" aria-label="Field worker" required>{staff.rows.map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select>
+      <select name="worker" aria-label="Field worker" required>{staff.rows.filter(p => !p.deleted_at).map(p => <option key={p.id} value={p.id}>{p.full_name}</option>)}</select>
       <select name="area" aria-label="Area" required>{areas.rows.filter(a => a.is_active).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
       <div className="max-h-56 overflow-y-auto">{customers.rows.map(c => <label key={c.id} className="flex gap-2 py-2"><input type="checkbox" className="!w-auto" name="customer" value={c.id} /><span>{c.full_name}<small className="block text-gray-500">{area(c.area_id)}{assigned.rows.filter(a => a.customer_id === c.id).map(a => `, ${who(a.staff_id)}`)}</small></span></label>)}</div>
       <button className="btn w-full" disabled={busy}>Save assignment</button></form>}
