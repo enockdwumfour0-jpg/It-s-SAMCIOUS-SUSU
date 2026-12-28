@@ -961,7 +961,7 @@ function Collect({ me, name, savings, repay }: { me: string; name: string; savin
   const total = (list: Item[]) => list.reduce((sum, i) => sum + Math.round(i.amount * 100), 0) / 100
   const failed = items.filter(i => i.status === 'review').length, last = localStorage.getItem('synced:' + me)
   return <div className="space-y-3">
-    <Notes id="offline" title="Before you collect offline" notes={['Check that the date on this phone is correct. It decides which day the money counts for.', 'A saved collection is sent when there is internet. Do not record it again in your cash session.', 'If a collection needs attention, keep the money and tell your manager.', 'Send all collections before you close your session.']} />
+    <Notes id="offline-2" title="Before you collect offline" notes={['Open the app where there is good signal before going out, so the customer list updates.', 'Record savings and repayments under More, Field collections, not My day. It saves on the phone first.', 'Return to good signal, tap to send, and only then close the session.', 'Check that the date on this phone is correct. It decides which day the money counts for.', 'Do not record a saved collection again in your cash session.', 'If a collection needs attention, keep the money and tell your manager.']} />
     <p className={`rounded-lg p-3 ${online ? 'bg-mint text-forest' : 'bg-amber-100 text-amber-900'}`}>{online ? 'Online.' : 'Offline. Collections are saved on this phone and sent when the connection returns.'} {waiting.length > 0 && `${waiting.length} not yet accepted by the office.`}</p>
     <form className="card space-y-3" onSubmit={async e => {
       const form = e.currentTarget, v = values(e), c = copy.customers.find((x: any) => x.id === v.customer), a = copy.accounts.find((x: any) => x.account_id === v.account), l = loans.find((x: any) => x.id === v.loan), amount = Math.round(+v.amount * 100) / 100
@@ -1098,7 +1098,7 @@ function Teller({ me, can, field }: { me: string; can: (p: string) => boolean; f
     <p role="status" className="text-forest">{msg}</p>
 
     {tab === 'My day' && !s.loading && !s.error && <>
-      <Notes id="cash" title="Before you start" notes={[field ? 'Count all your cash first. The total collected cannot be changed after you save it.' : 'Count your cash first. The opening amount cannot be changed after you save it.', 'Record each customer once. Do not type in offline collections again.', 'Check that the date on this phone is correct.', 'Close your session, then hand the cash to your manager.']} />
+      <Notes id="cash-2" title="Before you start" notes={['Open the app where there is good signal before going out, so the customer list updates.', 'Record savings and repayments under More, Field collections, not My day. It saves on the phone first.', 'Return to good signal, tap to send, and only then close the session.', field ? 'Count all your cash first. The total collected cannot be changed after you save it.' : 'Count your cash first. The opening amount cannot be changed after you save it.', 'Record each customer once only.', 'Check that the date on this phone is correct.', 'Close your session, then hand the cash to your manager.']} />
       {unsent.length > 0 && <div className="rounded-lg bg-amber-100 p-3 text-amber-900"><b>{money(sumOf(unsent, i => i.amount))} waiting to send</b> ({unsent.length} offline). It is added once sent. Do not record it again.
         <button className="btn mt-2 w-full" disabled={!online} onClick={() => syncNow(me)}>{online ? 'Send now' : 'No internet'}</button></div>}
       {rejected.length > 0 && <p className="rounded-lg bg-red-100 p-3 text-red-800"><b>{money(sumOf(rejected, i => i.amount))} was not accepted</b> ({rejected.length} offline). Check Field collections and tell your manager.</p>}
@@ -1469,7 +1469,13 @@ function App() {
     db.from('staff_profiles').select('full_name').eq('id', user).single().then(r => { const x = { id: user, name: r.data?.full_name ?? 'Staff', deposit: access.permissions.includes('savings.deposit'), repay: access.permissions.includes('loans.repay') }; store('kv', 'readwrite', k => k.put(x, 'me')); setSaved(x) })
     syncNow(user).then(() => saveCopy(user)) }, [user, access, online])
   useEffect(() => { setAccess(undefined); setTab('Home') }, [user])
-  useEffect(() => { if (user && !access && online) db.rpc('my_access').then(r => { setErr(r.error?.message ?? ''); setAccess(r.data ?? undefined) }) }, [user, online])
+  // open at once with the access saved on this phone, then update it when the network answers
+  useEffect(() => { if (!user) return
+    const key = 'access:' + user, kept = localStorage.getItem(key)
+    if (kept) setAccess(JSON.parse(kept))
+    if (online) db.rpc('my_access').then(r => { if (r.data) { localStorage.setItem(key, JSON.stringify(r.data)); setAccess(r.data); setErr('') } else if (!kept) setErr(r.error?.message ?? '') }) }, [user, online])
+  // weak signal does not always report a change, so keep trying to send saved collections
+  useEffect(() => { if (!user) return; const t = setInterval(() => syncNow(user).catch(() => {}), 45000); return () => clearInterval(t) }, [user])
   useEffect(() => { if (!user || !access || !online) return
     let live = true
     loadAlerts(user, p => access.permissions.includes(p)).then(x => { if (live) setAlerts(x) }, () => {})
