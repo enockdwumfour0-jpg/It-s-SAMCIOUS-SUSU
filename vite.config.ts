@@ -30,7 +30,7 @@ function offline(): Plugin {
 self.addEventListener('install',e=>e.waitUntil(caches.open(NAME).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting())))
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==NAME).map(x=>caches.delete(x)))).then(()=>self.clients.claim())))
 self.addEventListener('fetch',e=>{const r=e.request;if(r.method!=='GET'||new URL(r.url).origin!==location.origin)return
-e.respondWith(r.mode==='navigate'?fetch(r).catch(()=>caches.match('/')):caches.match(r,{ignoreVary:true}).then(hit=>hit||fetch(r)))})
+e.respondWith(r.mode==='navigate'?Promise.race([fetch(r),new Promise((_,no)=>setTimeout(no,3000))]).catch(()=>caches.match('/').then(hit=>hit||fetch(r))):caches.match(r,{ignoreVary:true}).then(hit=>hit||fetch(r)))})
 ` })
     },
   }
