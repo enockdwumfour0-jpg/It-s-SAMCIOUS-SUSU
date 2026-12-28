@@ -6,7 +6,16 @@ import logo from './logo.png'
 
 // read before the client clears the address: true when opened from a password reset email
 const fromReset = location.hash.includes('type=recovery')
-const db = createClient('https://gmbvqyqdhxihudymtzxp.supabase.co', 'sb_publishable_Mqsea9tJu6ofiDyePZcahQ_G8gEdtnA')
+// a phone that slept or has the wrong time can send an old login token: renew it and try once more
+const freshFetch: typeof fetch = async (input, init) => {
+  const res = await fetch(input, init)
+  if (res.status !== 401 || String(input).includes('/auth/v1/') || !/jwt expired/i.test(await res.clone().text())) return res
+  const { data } = await db.auth.refreshSession()
+  if (!data.session) return res
+  const headers = new Headers(init?.headers); headers.set('Authorization', 'Bearer ' + data.session.access_token)
+  return fetch(input, { ...init, headers })
+}
+const db = createClient('https://gmbvqyqdhxihudymtzxp.supabase.co', 'sb_publishable_Mqsea9tJu6ofiDyePZcahQ_G8gEdtnA', { global: { fetch: freshFetch } })
 type Access = { roles: string[]; permissions: string[] }
 const money = (n: number) => 'GH₵ ' + Number(n).toLocaleString('en-GH', { minimumFractionDigits: 2 })
 const values = (e: FormEvent<HTMLFormElement>) => { e.preventDefault(); return Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string> }
@@ -34,7 +43,7 @@ async function syncNow(staff: string, retry = false) {
     for (const i of (await queued(staff)).reverse()) {
       if (i.status === 'sent' || (i.status === 'review' && !retry)) continue
       const { data: r, error } = await db.rpc('sync_offline', { p_id: i.id, p_kind: i.loan ? 'repayment' : 'deposit', p_target: i.loan ?? i.customer, p_amount: i.amount, p_device_time: i.time, p_account: i.loan ? null : i.account, p_device: device() })
-      if (error && !error.code) return // no connection: keep waiting
+      if (error && (!error.code || error.code.startsWith('PGRST3'))) return // no connection or login expired: keep waiting
       await put({ ...i, status: !error && r.status === 'synced' ? 'sent' : 'review', error: error?.message ?? (r.resolved_at ? 'Sorted by the office: ' + r.resolution : r.error ?? undefined) })
     }
     localStorage.setItem('synced:' + staff, new Date().toISOString()); dispatchEvent(new Event('queue'))
