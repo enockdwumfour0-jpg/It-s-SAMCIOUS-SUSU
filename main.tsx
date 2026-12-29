@@ -944,7 +944,7 @@ function Notes({ id, title, notes }: { id: string; title: string; notes: string[
 
 function Collect({ me, name, savings, repay }: { me: string; name: string; savings: boolean; repay: boolean }) {
   const online = useOnline(), items = useQueue(me)
-  const [copy, setCopy] = useState<any>(), [who, setWho] = useState(''), [msg, setMsg] = useState(''), [shown, setShown] = useState<Item>(), [picked, setKind] = useState('savings')
+  const [copy, setCopy] = useState<any>(), [who, setWho] = useState(''), [msg, setMsg] = useState(''), [shown, setShown] = useState<Item>(), [picked, setKind] = useState('savings'), [q, setQ] = useState('')
   const kind = !savings ? 'loan' : !repay ? 'savings' : picked, isLoan = kind === 'loan'
   const load = () => store<any>('kv', 'readonly', k => k.get(me)).then(setCopy)
   const refresh = () => syncNow(me).then(() => saveCopy(me)).then(load).catch(() => {})
@@ -959,21 +959,29 @@ function Collect({ me, name, savings, repay }: { me: string; name: string; savin
   const people = !copy ? [] : isLoan ? copy.customers.filter((c: any) => loans.some((l: any) => l.customer_id === c.id)) : copy.customers
   const today = new Date().toDateString(), mine = items.filter(i => new Date(i.time).toDateString() === today)
   const total = (list: Item[]) => list.reduce((sum, i) => sum + Math.round(i.amount * 100), 0) / 100
+  const chosen = people.find((c: any) => c.id === who), term = q.trim().toLowerCase()
+  const found = term ? people.filter((c: any) => `${c.full_name} ${c.customer_code} ${c.phone}`.toLowerCase().includes(term)) : []
   const failed = items.filter(i => i.status === 'review').length, last = localStorage.getItem('synced:' + me)
   return <div className="space-y-3">
     <Notes id="offline-2" title="Before you collect offline" notes={['Open the app where there is good signal before going out, so the customer list updates.', 'Record savings and repayments under More, Field collections, not My day. It saves on the phone first.', 'Return to good signal, tap to send, and only then close the session.', 'Check that the date on this phone is correct. It decides which day the money counts for.', 'Do not record a saved collection again in your cash session.', 'If a collection needs attention, keep the money and tell your manager.']} />
     <p className={`rounded-lg p-3 ${online ? 'bg-mint text-forest' : 'bg-amber-100 text-amber-900'}`}>{online ? 'Online.' : 'Offline. Collections are saved on this phone and sent when the connection returns.'} {waiting.length > 0 && `${waiting.length} not yet accepted by the office.`}</p>
     <form className="card space-y-3" onSubmit={async e => {
-      const form = e.currentTarget, v = values(e), c = copy.customers.find((x: any) => x.id === v.customer), a = copy.accounts.find((x: any) => x.account_id === v.account), l = loans.find((x: any) => x.id === v.loan), amount = Math.round(+v.amount * 100) / 100
+      const form = e.currentTarget, v = values(e)
+      if (!who) return setMsg('Search for the customer and tap their name first.')
+      const c = copy.customers.find((x: any) => x.id === who), a = copy.accounts.find((x: any) => x.account_id === v.account), l = loans.find((x: any) => x.id === v.loan), amount = Math.round(+v.amount * 100) / 100
       if (l && amount > left(l)) return setMsg(`That is more than the ${money(left(l))} still owed.`)
       if (!(amount > 0) || !confirm(`Collect ${money(amount)} ${l ? 'loan repayment ' : ''}from ${c.full_name}?`)) return
       const item: Item = { id: crypto.randomUUID(), staff: me, customer: c.id, name: c.full_name, code: c.customer_code, account: l ? '' : a.account_id, accountNo: l ? loanNo(l.loan_no) : a.account_number, loan: l?.id, amount, time: new Date().toISOString(), status: 'waiting' }
       try { await put(item) } catch { return setMsg('This phone could not save the collection. Do not treat it as recorded.') }
-      form.reset(); setWho(''); setMsg(''); setShown(item); scrollTo(0, 0); refresh() }}>
+      form.reset(); setWho(''); setQ(''); setMsg(''); setShown(item); scrollTo(0, 0); refresh() }}>
       <h2 className="font-bold text-forest">Collect money</h2>
-      {savings && repay && <div className="flex rounded-full bg-gray-100 p-1">{[['savings', 'Savings'], ['loan', 'Loan repayment']].map(([k, text]) => <button type="button" key={k} aria-pressed={k === kind} onClick={() => { setKind(k); setWho(''); setMsg('') }} className={`min-h-11 flex-1 rounded-full ${k === kind ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{text}</button>)}</div>}
+      {savings && repay && <div className="flex rounded-full bg-gray-100 p-1">{[['savings', 'Savings'], ['loan', 'Loan repayment']].map(([k, text]) => <button type="button" key={k} aria-pressed={k === kind} onClick={() => { setKind(k); setWho(''); setQ(''); setMsg('') }} className={`min-h-11 flex-1 rounded-full ${k === kind ? 'bg-forest font-semibold text-white' : 'text-gray-600'}`}>{text}</button>)}</div>}
       {!copy ? <p className="text-gray-500">No customers saved on this phone yet. Open this page once while online.</p> : <>
-        <label className="block text-sm font-medium text-gray-700">Customer<select name="customer" required value={who} onChange={e => setWho(e.target.value)}><option value="">Choose a customer</option>{people.map((c: any) => <option key={c.id} value={c.id}>{c.full_name} ({c.phone})</option>)}</select></label>
+        {chosen ? <div className="flex items-center gap-3 rounded-lg bg-mint p-3"><span className="flex-1 font-semibold text-forest">{chosen.full_name}<small className="block font-normal text-gray-600">{chosen.customer_code}, {chosen.phone}</small></span><button type="button" className="py-2 text-forest underline" onClick={() => { setWho(''); setMsg('') }}>Change</button></div>
+        : <div><label className="block text-sm font-medium text-gray-700">Customer<input type="search" value={q} placeholder="Search by name, ID or phone" autoComplete="off" onChange={e => { setQ(e.target.value); setMsg('') }} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} /></label>
+          {found.slice(0, 20).map((c: any) => <button type="button" key={c.id} className="row w-full text-left last:border-0" onClick={() => { setWho(c.id); setQ(''); setMsg('') }}><span>{c.full_name}<small className="block text-gray-500">{c.customer_code}, {c.phone}</small></span><span aria-hidden="true" className="text-gray-400">›</span></button>)}
+          {term && !found.length && <p className="py-2 text-gray-500">No customer found on this phone.</p>}
+          {found.length > 20 && <p className="py-2 text-sm text-gray-500">{found.length - 20} more. Type more to narrow the list.</p>}</div>}
         {isLoan ? <label className="block text-sm font-medium text-gray-700">Loan<select name="loan" key={who} required disabled={!who}>{loans.filter((l: any) => l.customer_id === who).map((l: any) => <option key={l.id} value={l.id}>{loanNo(l.loan_no)}: {money(left(l))} owed</option>)}</select></label>
         : <label className="block text-sm font-medium text-gray-700">Savings account<select name="account" key={who} required disabled={!who}>{copy.accounts.filter((a: any) => a.customer_id === who).map((a: any) => <option key={a.account_id} value={a.account_id}>{a.account_number}: {money(a.balance)}</option>)}</select></label>}
         <label className="block text-sm font-medium text-gray-700">Amount (GH₵)<input name="amount" type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="0.00" className="text-2xl font-bold" required /></label>
